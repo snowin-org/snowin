@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "snowin"
 version = "0.1.0"
-description = "Snow-focused SAR and InSAR workflows built on xarray"
+description = "InSAR-based snow water equivalent change retrievals with xarray"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
