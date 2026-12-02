@@ -9,6 +9,7 @@ import numpy as np
 import xarray as xr
 
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
+from .._validation import validate_matching_spatial_ref
 
 SUPPORT_CATEGORIES = (
     "product_valid",
@@ -90,10 +91,13 @@ def _validate_alignment(
                 )
         elif not reference_coord.equals(candidate_coord):
             raise ValueError(f"{label} coordinates differ for {dimension!r}")
+    validate_matching_spatial_ref(reference, candidate, label=label)
 
 
 def build_support_dataset(
     layers: Mapping[str, xr.DataArray] | None = None,
+    *,
+    require_canonical_categories: bool = False,
     **support_layers: xr.DataArray,
 ) -> xr.Dataset:
     """Validate and package named support layers without combining them.
@@ -116,6 +120,11 @@ def build_support_dataset(
         if not isinstance(name, str) or not name or name == "quality_mask":
             raise ValueError(
                 "support layers require non-empty names other than 'quality_mask'"
+            )
+        if require_canonical_categories and name not in SUPPORT_CATEGORIES:
+            raise ValueError(
+                f"support category {name!r} is not in SUPPORT_CATEGORIES: "
+                f"{SUPPORT_CATEGORIES}"
             )
         if reference is None:
             checked_layer = _validate_layer(name, layer)
@@ -149,16 +158,24 @@ def compose_support_mask(
     """
     if not isinstance(support, xr.Dataset):
         raise TypeError("support must be an xarray.Dataset")
+    if isinstance(required, (str, bytes)) or not isinstance(required, Sequence):
+        raise TypeError("required must be a sequence of support category names")
     required_names = tuple(dict.fromkeys(required))
     if not required_names:
         raise ValueError("required must contain at least one support category")
     missing = [category for category in required_names if category not in support]
     if missing:
         raise ValueError(f"required support layers are missing: {missing}")
+    reference: xr.DataArray | None = None
     mask: xr.DataArray | None = None
     for category in required_names:
-        layer = support[category]
-        layer = _validate_layer(category, layer)
+        layer = _validate_layer(category, support[category])
+        if reference is None:
+            reference = layer
+        else:
+            _validate_alignment(
+                reference, layer, label=f"support category {category!r}"
+            )
         supported = _support_boolean(layer)
         mask = supported if mask is None else mask & supported
     assert mask is not None
@@ -186,6 +203,10 @@ def summarize_support(
     """
     if not isinstance(support, xr.Dataset):
         raise TypeError("support must be an xarray.Dataset")
+    if categories is not None and (
+        isinstance(categories, (str, bytes)) or not isinstance(categories, Sequence)
+    ):
+        raise TypeError("categories must be a sequence of support category names")
     selected = tuple(categories) if categories is not None else tuple(support.data_vars)
     if not selected:
         raise ValueError("support contains no categories to summarize")
@@ -195,11 +216,11 @@ def summarize_support(
 
     reference: xr.DataArray | None = None
     total_counts: list[int] = []
-    known_counts: list[int] = []
-    supported_counts: list[int] = []
+    known_exprs: list[xr.DataArray] = []
+    supported_exprs: list[xr.DataArray] = []
+    has_dask = False
     for category in selected:
-        layer = support[category]
-        layer = _validate_layer(category, layer)
+        layer = _validate_layer(category, support[category])
         if reference is None:
             reference = layer
         else:
@@ -207,18 +228,37 @@ def summarize_support(
                 reference, layer, label=f"support category {category!r}"
             )
         total_counts.append(int(layer.size))
-        known = np.isfinite(layer)
-        known_counts.append(int(_scalar(known.sum())))
-        supported_counts.append(int(_scalar(_support_boolean(layer).sum())))
+        known_sum = np.isfinite(layer).sum()
+        supported_sum = _support_boolean(layer).sum()
+        if hasattr(known_sum.data, "compute") or hasattr(supported_sum.data, "compute"):
+            has_dask = True
+        known_exprs.append(known_sum)
+        supported_exprs.append(supported_sum)
+
+    if has_dask:
+        import dask
+
+        computed = dask.compute(
+            *[expr.data for expr in known_exprs],
+            *[expr.data for expr in supported_exprs],
+        )
+        n_cats = len(selected)
+        known_counts = [int(np.asarray(val).item()) for val in computed[:n_cats]]
+        supported_counts = [int(np.asarray(val).item()) for val in computed[n_cats:]]
+    else:
+        known_counts = [int(_scalar(expr)) for expr in known_exprs]
+        supported_counts = [int(_scalar(expr)) for expr in supported_exprs]
 
     total = np.asarray(total_counts, dtype=np.int64)
     known = np.asarray(known_counts, dtype=np.int64)
     supported = np.asarray(supported_counts, dtype=np.int64)
     with np.errstate(divide="ignore", invalid="ignore"):
-        support_fraction = supported.astype(SCIENCE_FLOAT_DTYPE) / known.astype(
-            SCIENCE_FLOAT_DTYPE
-        )
-        known_fraction = known.astype(SCIENCE_FLOAT_DTYPE) / total.astype(
+        # Compute ratios in Float64 first so large (>2^24 pixel) rasters never
+        # suffer integer rounding in Float32 before division.
+        support_fraction = (
+            supported.astype(np.float64) / known.astype(np.float64)
+        ).astype(SCIENCE_FLOAT_DTYPE)
+        known_fraction = (known.astype(np.float64) / total.astype(np.float64)).astype(
             SCIENCE_FLOAT_DTYPE
         )
     return xr.Dataset(
