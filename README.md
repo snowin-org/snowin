@@ -1,7 +1,6 @@
 # SnowIn
 
 [![CI](https://github.com/snowin-org/snowin/actions/workflows/ci.yml/badge.svg)](https://github.com/snowin-org/snowin/actions/workflows/ci.yml)
-[![Docs](https://github.com/snowin-org/snowin/actions/workflows/docs.yml/badge.svg)](https://snowin-org.github.io/snowin/)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](#installation)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
@@ -9,7 +8,7 @@
 
 SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, terrain-local incidence geometry, auditable atmospheric/ionospheric phase corrections, phase referencing, support masks, and multi-pair temporal accumulation.
 
-[**Documentation**](https://snowin-org.github.io/snowin/) · [**Notebooks**](notebooks/README.md) · [**Scientific Sources**](docs/scientific_sources.md) · [**Changelog**](CHANGELOG.md) · [**Issues**](https://github.com/snowin-org/snowin/issues)
+[**Docs**](docs/) · [**Notebooks**](notebooks/README.md) · [**Scientific Sources**](docs/scientific_sources.md) · [**Changelog**](CHANGELOG.md) · [**Issues**](https://github.com/snowin-org/snowin/issues)
 
 > [!NOTE]
 > SnowIn (`0.1.0`) is in active early development and is not yet published to PyPI or conda-forge. Pin a specific Git commit for reproducible analyses and check [`CHANGELOG.md`](CHANGELOG.md) for updates.
@@ -172,8 +171,6 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
 > **DEM vertical datum:** For NISAR local incidence and 3-D tropospheric screen interpolation, use the official [Modified Copernicus DEM for NISAR](https://nisar-docs.asf.alaska.edu/nisar-dem/) (`dem_source="nisar_cop30"`), which is vertically referenced to the **WGS84 ellipsoid**. Standard Copernicus GLO-30 (EGM2008 geoid) is not directly interchangeable without a vertical-datum correction—see [`docs/vertical_datums.md`](docs/vertical_datums.md).
 
 ## Notebooks & documentation
-
-Full documentation is published at **[snowin-org.github.io/snowin](https://snowin-org.github.io/snowin/)**:
 
 - **Worked notebooks** (install Jupyter extras with `python -m pip install -e ".[all]" --group notebooks`):
   1. [`01_core_snowin_workflow.ipynb`](notebooks/01_core_snowin_workflow.ipynb) — synthetic xarray workflow covering the core API.

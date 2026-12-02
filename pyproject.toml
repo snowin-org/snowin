@@ -28,7 +28,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/snowin-org/snowin"
-Documentation = "https://snowin-org.github.io/snowin/"
+Documentation = "https://github.com/snowin-org/snowin/tree/main/docs"
 Repository = "https://github.com/snowin-org/snowin"
 Issues = "https://github.com/snowin-org/snowin/issues"
 
@@ -52,10 +52,6 @@ dev = [
   "pytest-cov>=5",
   "pytest>=8",
   "ruff>=0.4",
-]
-docs = [
-  "mkdocs>=1.6",
-  "mkdocs-material>=9.6",
 ]
 notebooks = [
     "ipykernel>=6.29",
