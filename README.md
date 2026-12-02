@@ -1,14 +1,26 @@
-# SnowIn
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/snowin-org/snowin/main/docs/assets/snowin-banner-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/snowin-org/snowin/main/docs/assets/snowin-banner-light.png">
+    <img alt="SnowIn: InSAR-based ΔSWE retrievals, built on xarray" src="https://raw.githubusercontent.com/snowin-org/snowin/main/docs/assets/snowin-banner-light.png" width="78%">
+  </picture>
+</p>
 
-[![CI](https://github.com/snowin-org/snowin/actions/workflows/ci.yml/badge.svg)](https://github.com/snowin-org/snowin/actions/workflows/ci.yml)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](#installation)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/snowin-org/snowin/actions/workflows/ci.yml"><img src="https://github.com/snowin-org/snowin/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache-2.0"></a>
+</p>
 
-**InSAR-based snow water equivalent (ΔSWE) retrievals, built on xarray.**
+<p align="center">
+  <a href="docs/"><strong>Docs</strong></a> ·
+  <a href="notebooks/README.md"><strong>Notebooks</strong></a> ·
+  <a href="docs/scientific_sources.md"><strong>Scientific Sources</strong></a> ·
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
+  <a href="https://github.com/snowin-org/snowin/issues"><strong>Issues</strong></a>
+</p>
 
 SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, terrain-local incidence geometry, auditable atmospheric/ionospheric phase corrections, phase referencing, support masks, and multi-pair temporal accumulation.
-
-[**Docs**](docs/) · [**Notebooks**](notebooks/README.md) · [**Scientific Sources**](docs/scientific_sources.md) · [**Changelog**](CHANGELOG.md) · [**Issues**](https://github.com/snowin-org/snowin/issues)
 
 > [!NOTE]
 > SnowIn (`0.1.0`) is in active early development and is not yet published to PyPI or conda-forge. Pin a specific Git commit for reproducible analyses and check [`CHANGELOG.md`](CHANGELOG.md) for updates.
