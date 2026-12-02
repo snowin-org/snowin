@@ -22,6 +22,17 @@ The original download was 264,241,152 bytes (SHA-256
 phase crop uses zero-based rows `713:841` and columns `504:632` from its
 unwrapped grid.
 
+## Data rights and attribution
+
+This crop is derived from the ASF-distributed NISAR sample product identified
+above. SnowIn's Apache-2.0 software license does not grant additional rights
+over the source data. Consult the source product's applicable data-use and
+redistribution terms, and retain its provenance when reusing the fixture.
+Redistribution rights for this specific sample must be confirmed before a
+formal archival release; public download access alone is not a license audit.
+If redistribution cannot be confirmed, replace the bundled fixture with a
+reproducible acquisition/cropping procedure or a synthetic example.
+
 SHA-256 of the crop:
 
 ```text

@@ -2,6 +2,14 @@
 
 ## 0.1.0 (unreleased)
 
+### Release preparation
+
+- Harmonize software citation and package metadata, document commit-pinned
+  installation and contribution licensing, and clarify sample data provenance
+  and redistribution requirements.
+- Document the first archival release procedure and make PyPI publication
+  an explicit maintainer action, independent of GitHub/Zenodo archiving.
+
 Initial release: xarray-based phase-to-dSWE methods, explicit reference and
 support operations, directed temporal accumulation, and optional NISAR GUNW
 phase conversion and local-incidence geometry. Pair Datasets use layout
@@ -16,7 +24,7 @@ unchanged. See [numerical precision](docs/scientific_conventions.md#numerical-pr
 Canonical phase is now `phi_reference - phi_secondary`, preserving delivered
 NISAR GUNW values with identity provenance. dSWE remains
 `SWE_secondary - SWE_reference` along chronological reference-to-secondary
-edges. All three positive phase-to-dSWE equations retain their coefficients.
+edges. The three positive phase-to-dSWE equations implemented at the time of this change retain their coefficients.
 Schema 0.2 and explicit dSWE metadata distinguish this revision from old
 normalized products. Legacy phase requires an explicit adapter conversion or
 fresh ingestion; referencing contributors and offsets require canonical phase

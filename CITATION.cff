@@ -1,8 +1,14 @@
 cff-version: 1.2.0
-title: SnowIn
+title: "SnowIn: InSAR-based snow water equivalent change retrievals with xarray"
+abstract: >-
+  An xarray-native Python package for estimating pairwise and cumulative
+  dry-snow water equivalent changes from repeat-pass InSAR phase, including
+  NISAR GUNW ingestion, terrain-local incidence geometry, explicit phase
+  corrections and referencing, support masks, and temporal accumulation.
 message: >-
-  If you use SnowIn, please cite the repository commit or release used and the
-  primary scientific publication relevant to your retrieval method.
+  If you use SnowIn, cite the exact software release (prefer its version-specific
+  DOI when available), or record the full Git commit SHA for unreleased code.
+  Also cite the primary scientific publication relevant to your retrieval method.
 type: software
 authors:
   - family-names: Tarricone

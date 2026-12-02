@@ -33,6 +33,12 @@ python -m pip install "snowin @ git+https://github.com/snowin-org/snowin.git"
 python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git"
 ```
 
+For reproducible research, replace `<commit-sha>` with the full Git commit SHA used in your analysis:
+
+```bash
+python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git@<commit-sha>"
+```
+
 Or from a local checkout:
 
 ```bash
@@ -192,12 +198,12 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
 
 ## Citation
 
-Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) to cite the exact commit or release used, and also cite the primary publication for your chosen retrieval equation:
+Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) for software citation metadata. For unreleased code, record the full Git commit SHA and its permalink (`https://github.com/snowin-org/snowin/commit/<commit-sha>`). The citation below identifies the project, not a specific revision. Once formal releases are archived, cite the version-specific DOI for the release used. Also cite the primary publication for your chosen retrieval equation.
 
 ```bibtex
 @software{tarricone_snowin,
   author  = {Tarricone, Jack},
-  title   = {SnowIn: Snow-focused SAR and InSAR workflows built on xarray},
+  title   = {SnowIn: InSAR-based snow water equivalent change retrievals with xarray},
   version = {0.1.0},
   url     = {https://github.com/snowin-org/snowin},
   license = {Apache-2.0}
@@ -206,4 +212,4 @@ Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITA
 
 ## License
 
-SnowIn is released under the [Apache License 2.0](LICENSE).
+SnowIn source code and project-authored documentation are licensed under the [Apache License 2.0](LICENSE). Third-party dependencies and external datasets retain their own applicable terms; see the [bundled sample data provenance](notebooks/data/README.md).
