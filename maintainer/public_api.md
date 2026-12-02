@@ -18,6 +18,8 @@ from snowin import (
     compute_guneriussen_phase,
     compute_leinss_dswe,
     compute_leinss_phase,
+    compute_oveisgharan_2026_dswe,
+    compute_oveisgharan_2026_phase,
     compute_oveisgharan_dswe,
     compute_oveisgharan_phase,
     extract_station_contributors,
@@ -30,8 +32,9 @@ from snowin import (
 The complete supported module exports are:
 
 - `snowin.snow`: `compute_leinss_dswe`, `compute_guneriussen_dswe`,
-  `compute_oveisgharan_dswe`, `compute_leinss_phase`,
-  `compute_guneriussen_phase`, `compute_oveisgharan_phase`.
+  `compute_oveisgharan_dswe`, `compute_oveisgharan_2026_dswe`,
+  `compute_leinss_phase`, `compute_guneriussen_phase`,
+  `compute_oveisgharan_phase`, `compute_oveisgharan_2026_phase`.
 - `snowin.io`: `DEMSource`, `NISAR_GUNW_PHASE_TRANSFORM`,
   `NISAR_GUNW_SOURCE_PHASE_DEFINITION`, `open_gunw`, `normalize_gunw_pair`,
   `read_gunw_wavelength_m`, `compute_gunw_incidence`, `add_gunw_incidence`,
@@ -73,6 +76,7 @@ Each dSWE equation has one explicit public function:
 - `compute_leinss_dswe`
 - `compute_guneriussen_dswe`
 - `compute_oveisgharan_dswe`
+- `compute_oveisgharan_2026_dswe`
 
 All require `wavelength_m`; product adapters should obtain it from
 authoritative metadata when available. There is no generic model selector,
