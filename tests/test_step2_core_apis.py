@@ -18,6 +18,8 @@ from snowin import (
     compute_guneriussen_phase,
     compute_leinss_dswe,
     compute_leinss_phase,
+    compute_oveisgharan_2026_dswe,
+    compute_oveisgharan_2026_phase,
     compute_oveisgharan_dswe,
     compute_oveisgharan_phase,
     summarize_support,
@@ -254,6 +256,8 @@ def test_forward_phase_models_exported_and_match_analytical_equations():
     assert snowin.compute_leinss_phase is compute_leinss_phase
     assert snowin.compute_guneriussen_phase is compute_guneriussen_phase
     assert snowin.compute_oveisgharan_phase is compute_oveisgharan_phase
+    assert snowin.compute_oveisgharan_2026_dswe is compute_oveisgharan_2026_dswe
+    assert snowin.compute_oveisgharan_2026_phase is compute_oveisgharan_2026_phase
 
     dswe_val = 0.08
     theta = math.radians(38.0)
@@ -282,6 +286,15 @@ def test_forward_phase_models_exported_and_match_analytical_equations():
     a_theta = -0.6784 * theta**2 + 0.2899 * theta - 0.8473
     expected_o = -2.0 * (2.0 * math.pi / lam) * a_theta * dswe_val
     assert phi_o.item() == pytest.approx(expected_o, rel=1e-6)
+
+    phi_o26 = compute_oveisgharan_2026_phase(dswe, inc, wavelength_m=lam)
+    a_theta_26 = -0.3385 * theta**2 + 0.0486 * theta - 0.8647
+    expected_o26 = -2.0 * (2.0 * math.pi / lam) * a_theta_26 * dswe_val
+    assert phi_o26.item() == pytest.approx(expected_o26, rel=1e-6)
+    assert phi_o26.attrs["retrieval_method"] == "oveisgharan_2026"
+    dswe_o26 = compute_oveisgharan_2026_dswe(phi_o26, inc, wavelength_m=lam)
+    assert dswe_o26.item() == pytest.approx(dswe_val, rel=1e-6)
+    assert dswe_o26.attrs["retrieval_method"] == "oveisgharan_2026"
 
     # Validation checks
     bad_dswe = dswe.copy()
@@ -331,7 +344,11 @@ def test_forward_inverse_roundtrip_all_models(dswe_val, theta, wavelength, densi
         )
         assert back_g.item() == pytest.approx(dswe_val, rel=1e-5, abs=1e-6)
 
-    # Oveisgharan round-trip
+    # Oveisgharan 2024 & 2026 round-trips
     phi_o = compute_oveisgharan_phase(dswe, inc, wavelength_m=wavelength)
     back_o = compute_oveisgharan_dswe(phi_o, inc, wavelength_m=wavelength)
     assert back_o.item() == pytest.approx(dswe_val, rel=1e-5, abs=1e-6)
+
+    phi_o26 = compute_oveisgharan_2026_phase(dswe, inc, wavelength_m=wavelength)
+    back_o26 = compute_oveisgharan_2026_dswe(phi_o26, inc, wavelength_m=wavelength)
+    assert back_o26.item() == pytest.approx(dswe_val, rel=1e-5, abs=1e-6)

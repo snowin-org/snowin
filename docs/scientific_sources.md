@@ -47,10 +47,18 @@ approximation, not an absolute-SWE model.
 repeat-pass interferometry”](https://doi.org/10.5194/tc-18-559-2024),
 *The Cryosphere*, 18, 559–574. The fitted polynomial is
 `A(θ) = -0.6784θ² + 0.2899θ - 0.8473`, and
-`dSWE = phase / (-2κ A(θ))`. The paper reports a fit over incidence angles
-through 80° and terrestrial snow densities of 0.15–0.45 g cm⁻³, with error
-below 10% for incidence angles below 70°. The public SnowIn function does not
-accept density because the fitted method removes that input from its equation.
+`dSWE = phase / (-2κ A(θ))`.
+
+`compute_oveisgharan_2026_dswe()` implements the updated Eq. 1 polynomial from
+Oveisgharan et al. (2026), [“Using LIDAR and SNOTEL data for evaluating the
+performance of snow water equivalent retrieval using Sentinel-1 repeat-pass
+interferometry”](https://tc.copernicus.org/articles/20/4537/2026/),
+*The Cryosphere*, 20, 4537, with `A(θ) = -0.3385θ² + 0.0486θ - 0.8647`.
+
+Both papers report fits over incidence angles through 80° and terrestrial snow
+densities of 0.15–0.45 g cm⁻³, with error below 10% for incidence angles below
+70°. The public SnowIn functions do not accept density because the fitted
+methods remove that input from their equations.
 
 ## Density-to-permittivity formulations
 

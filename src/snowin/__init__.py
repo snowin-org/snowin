@@ -18,6 +18,8 @@ from snowin.snow import (
     compute_guneriussen_phase,
     compute_leinss_dswe,
     compute_leinss_phase,
+    compute_oveisgharan_2026_dswe,
+    compute_oveisgharan_2026_phase,
     compute_oveisgharan_dswe,
     compute_oveisgharan_phase,
 )
@@ -36,6 +38,8 @@ __all__ = [
     "compute_guneriussen_phase",
     "compute_leinss_dswe",
     "compute_leinss_phase",
+    "compute_oveisgharan_2026_dswe",
+    "compute_oveisgharan_2026_phase",
     "compute_oveisgharan_dswe",
     "compute_oveisgharan_phase",
     "extract_station_contributors",

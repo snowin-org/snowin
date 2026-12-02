@@ -103,7 +103,8 @@ All current retrievals estimate **pairwise dry-snow ΔSWE**, not absolute SWE.
 | --- | --- | --- |
 | **Leinss** | `compute_leinss_dswe()` | Dry-snow phase-to-ΔSWE approximation from [Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031) |
 | **Guneriussen** | `compute_guneriussen_dswe()` | Density-dependent dry-snow refraction formulation from [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273) |
-| **Oveisgharan** | `compute_oveisgharan_dswe()` | Fitted incidence-angle formulation from [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024) |
+| **Oveisgharan (2024)** | `compute_oveisgharan_dswe()` | Fitted incidence-angle formulation from [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024) |
+| **Oveisgharan (2026)** | `compute_oveisgharan_2026_dswe()` | Updated incidence-angle formulation from [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/) |
 
 See [`docs/scientific_sources.md`](docs/scientific_sources.md) for the implemented
 equations, density/permittivity options, assumptions, and additional references.

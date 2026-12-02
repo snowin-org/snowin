@@ -36,6 +36,9 @@ GUNERIUSSEN_WATER_DENSITY_KG_M3 = 1000.0
 OVEISGHARAN_A_THETA_COEFFICIENTS = (-0.6784, 0.2899, -0.8473)
 """Published Oveisgharan et al. (2024) polynomial coefficients, highest order first."""
 
+OVEISGHARAN_2026_A_THETA_COEFFICIENTS = (-0.3385, 0.0486, -0.8647)
+"""Published Oveisgharan et al. (2026), Eq. 1 polynomial coefficients, highest order first."""
+
 
 def _validate_positive_scalar(name: str, value: object) -> float:
     return validate_positive_scalar(name, value)
@@ -549,6 +552,92 @@ def compute_oveisgharan_dswe(
         ),
         scientific_reference="Oveisgharan et al. (2024)",
         method_attrs={"a_theta_coefficients": list(OVEISGHARAN_A_THETA_COEFFICIENTS)},
+    )
+
+
+def compute_oveisgharan_2026_dswe(
+    phase: xr.DataArray,
+    incidence_angle: xr.DataArray,
+    *,
+    wavelength_m: float,
+) -> xr.DataArray:
+    r"""Compute pairwise dSWE with the Oveisgharan et al. (2026) Eq. 1 model.
+
+    Phase is reference-minus-secondary in radians. Positive snow-related phase
+    yields positive SWE_secondary - SWE_reference in metres; other measured
+    phase contributions require explicit correction and referencing.
+
+    Uses the updated incidence polynomial
+    ``A(theta) = -0.3385*theta**2 + 0.0486*theta - 0.8647`` from Oveisgharan
+    et al. (2026), *The Cryosphere*, 20, 4537, Eq. 1. Supply a wavelength
+    explicitly in metres.
+    """
+    phase, incidence_angle, wavelength_m, incidence_reference, wavelength_source = (
+        _validate_common_inputs(
+            phase,
+            incidence_angle,
+            wavelength_m,
+        )
+    )
+    scalar = SCIENCE_FLOAT_DTYPE.type
+    c2, c1, c0 = map(scalar, OVEISGHARAN_2026_A_THETA_COEFFICIENTS)
+    a_theta = c2 * incidence_angle ** scalar(2) + c1 * incidence_angle + c0
+    kappa = scalar(2.0 * math.pi / wavelength_m)
+    dswe = phase / (scalar(-2.0) * kappa * a_theta)
+    return _result(
+        phase,
+        dswe,
+        incidence_reference,
+        wavelength_m,
+        wavelength_source,
+        method="oveisgharan_2026",
+        equation=(
+            "dSWE = phase / (-2*kappa*A(theta)); "
+            "A(theta)=-0.3385*theta**2+0.0486*theta-0.8647; "
+            "kappa=2*pi/wavelength_m"
+        ),
+        scientific_reference="Oveisgharan et al. (2026), Eq. 1",
+        method_attrs={
+            "a_theta_coefficients": list(OVEISGHARAN_2026_A_THETA_COEFFICIENTS)
+        },
+    )
+
+
+def compute_oveisgharan_2026_phase(
+    dswe: xr.DataArray,
+    incidence_angle: xr.DataArray,
+    *,
+    wavelength_m: float,
+) -> xr.DataArray:
+    """Compute expected dry-snow phase from pairwise dSWE via Oveisgharan et al. (2026).
+
+    Exact algebraic inverse of :func:`compute_oveisgharan_2026_dswe`. Returns phase
+    in radians using SnowIn's ``reference_minus_secondary`` convention.
+    """
+    dswe, incidence_angle, wavelength_m, incidence_reference, wavelength_source = (
+        _validate_forward_inputs(dswe, incidence_angle, wavelength_m)
+    )
+    scalar = SCIENCE_FLOAT_DTYPE.type
+    c2, c1, c0 = map(scalar, OVEISGHARAN_2026_A_THETA_COEFFICIENTS)
+    a_theta = c2 * incidence_angle ** scalar(2) + c1 * incidence_angle + c0
+    kappa = scalar(2.0 * math.pi / wavelength_m)
+    phase = scalar(-2.0) * kappa * a_theta * dswe
+    return _forward_result(
+        dswe,
+        phase,
+        incidence_reference,
+        wavelength_m,
+        wavelength_source,
+        method="oveisgharan_2026",
+        equation=(
+            "phase = -2*kappa*A(theta)*dSWE; "
+            "A(theta)=-0.3385*theta**2+0.0486*theta-0.8647; "
+            "kappa=2*pi/wavelength_m"
+        ),
+        scientific_reference="Oveisgharan et al. (2026), Eq. 1",
+        method_attrs={
+            "a_theta_coefficients": list(OVEISGHARAN_2026_A_THETA_COEFFICIENTS)
+        },
     )
 
 
