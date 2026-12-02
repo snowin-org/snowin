@@ -18,3 +18,13 @@ not as the home of core logic. Scientific changes should follow the
 A pull request should address one focused change, describe the behavior, and
 report relevant validation. Do not commit generated caches, plots, local data,
 or credentials.
+
+## Contribution licensing
+
+Unless explicitly stated otherwise, contributions intentionally submitted for
+inclusion in SnowIn are licensed under Apache-2.0 (see section 5 of the
+[license](LICENSE)). Contributors must have the rights and any necessary
+institutional authorization to submit their contributions. Do not submit
+third-party code or data unless its terms permit inclusion; identify its
+source, license, and required attribution in the pull request. If ownership
+or release authorization is uncertain, resolve it before submission.
