@@ -11,12 +11,18 @@ The root package exports the stable generic functions and version:
 from snowin import (
     __version__,
     accumulate_dswe,
+    apply_phase_corrections,
     build_support_dataset,
     compose_support_mask,
     compute_guneriussen_dswe,
+    compute_guneriussen_phase,
     compute_leinss_dswe,
+    compute_leinss_phase,
     compute_oveisgharan_dswe,
+    compute_oveisgharan_phase,
+    extract_station_contributors,
     reference_phase,
+    reference_to_snow_free_mask,
     summarize_support,
 )
 ```
@@ -24,13 +30,18 @@ from snowin import (
 The complete supported module exports are:
 
 - `snowin.snow`: `compute_leinss_dswe`, `compute_guneriussen_dswe`,
-  `compute_oveisgharan_dswe`.
+  `compute_oveisgharan_dswe`, `compute_leinss_phase`,
+  `compute_guneriussen_phase`, `compute_oveisgharan_phase`.
 - `snowin.io`: `DEMSource`, `NISAR_GUNW_PHASE_TRANSFORM`,
   `NISAR_GUNW_SOURCE_PHASE_DEFINITION`, `open_gunw`, `normalize_gunw_pair`,
   `read_gunw_wavelength_m`, `compute_gunw_incidence`, `add_gunw_incidence`,
-  `compute_local_incidence`.
+  `attach_incidence`, `decode_gunw_wrs_mask`, `compute_local_incidence`,
+  `interpolate_radar_grid_to_dem`.
+- `snowin.corrections`: `CorrectionOperation`, `apply_phase_corrections`.
 - `snowin.reference`: `estimate_reference_offset`, `apply_reference_offset`,
-  `reference_phase`, `REFERENCE_CONTRIBUTOR_DIM`, `REFERENCE_METHODS`,
+  `reference_phase`, `extract_station_contributors`,
+  `reference_to_snow_free_mask`, `estimate_reference_ramp`,
+  `apply_reference_ramp`, `REFERENCE_CONTRIBUTOR_DIM`, `REFERENCE_METHODS`,
   `MANUAL_OFFSET_METHOD`, `SINGLE_STATION_METHOD`, `MEAN_OFFSET_METHOD`,
   `MEDIAN_OFFSET_METHOD`, `COHERENCE_WEIGHTED_METHOD`.
 - `snowin.quality`: `build_support_dataset`, `compose_support_mask`,

@@ -12,6 +12,12 @@ from .phase import (
     estimate_reference_offset,
     reference_phase,
 )
+from .spatial import (
+    apply_reference_ramp,
+    estimate_reference_ramp,
+    extract_station_contributors,
+    reference_to_snow_free_mask,
+)
 
 __all__ = [
     "COHERENCE_WEIGHTED_METHOD",
@@ -22,6 +28,10 @@ __all__ = [
     "REFERENCE_METHODS",
     "SINGLE_STATION_METHOD",
     "apply_reference_offset",
+    "apply_reference_ramp",
     "estimate_reference_offset",
+    "estimate_reference_ramp",
+    "extract_station_contributors",
     "reference_phase",
+    "reference_to_snow_free_mask",
 ]

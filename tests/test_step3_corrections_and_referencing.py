@@ -1,0 +1,416 @@
+"""Tests for Step 3: 3-D radar-grid interp, blockwise geometry, corrections, and spatial referencing."""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from snowin import (
+    apply_phase_corrections,
+    compute_leinss_phase,
+    extract_station_contributors,
+    reference_phase,
+    reference_to_snow_free_mask,
+)
+from snowin.io import compute_local_incidence, interpolate_radar_grid_to_dem
+from snowin.reference import (
+    COHERENCE_WEIGHTED_METHOD,
+    MEAN_OFFSET_METHOD,
+    MEDIAN_OFFSET_METHOD,
+    apply_reference_ramp,
+    estimate_reference_ramp,
+)
+
+
+def _curved_dem(ny: int = 12, nx: int = 14) -> xr.DataArray:
+    y = np.linspace(4300110.0, 4300000.0, ny)
+    x = np.linspace(500000.0, 500130.0, nx)
+    xx, yy = np.meshgrid(x - 500000.0, y - 4300000.0)
+    elev = 2500.0 + 0.08 * xx + 0.05 * yy + 2e-4 * xx**2 - 1.5e-4 * yy**2
+    return xr.DataArray(
+        elev,
+        dims=("y", "x"),
+        coords={"y": y, "x": x},
+        attrs={"units": "m", "epsg_code": 32613, "height_reference": "ellipsoidal"},
+        name="dem",
+    )
+
+
+def test_blockwise_dask_local_incidence_matches_eager_including_boundaries():
+    da = pytest.importorskip("dask.array")
+    pytest.importorskip("scipy")
+
+    dem = _curved_dem(12, 14)
+    heights = np.array([2000.0, 3500.0])
+    y_r = np.array([4299990.0, 4300120.0])
+    x_r = np.array([499990.0, 500140.0])
+    angle = math.radians(36.0)
+    shape = (2, 2, 2)
+    los_x = np.full(shape, math.sin(angle))
+    los_y = np.zeros(shape)
+    los_z = np.full(shape, math.cos(angle))
+
+    eager = compute_local_incidence(
+        dem,
+        los_x,
+        los_y,
+        los_z,
+        heights,
+        x_r,
+        y_r,
+        dem_source="nisar_cop30",
+        progress=False,
+    )
+    chunked = compute_local_incidence(
+        dem,
+        los_x,
+        los_y,
+        los_z,
+        heights,
+        x_r,
+        y_r,
+        dem_source="nisar_cop30",
+        geometry_chunks=(4, 5),
+        progress=False,
+    )
+    assert isinstance(chunked.data, da.Array)
+    assert chunked.attrs["geometry_execution"] == "dask_blockwise"
+    np.testing.assert_allclose(
+        chunked.compute().values, eager.values, rtol=1e-6, atol=1e-6
+    )
+
+
+def test_local_incidence_out_of_bounds_nan_masks_corner_instead_of_raising():
+    pytest.importorskip("scipy")
+    dem = _curved_dem(6, 6)
+    dem_with_spike = dem.copy(deep=True)
+    dem_with_spike.values[0, 0] = 5000.0  # outside [2000, 3500]
+
+    heights = np.array([2000.0, 3500.0])
+    y_r = np.array([4299990.0, 4300120.0])
+    x_r = np.array([499990.0, 500140.0])
+    angle = math.radians(36.0)
+    shape = (2, 2, 2)
+    los = (
+        np.full(shape, math.sin(angle)),
+        np.zeros(shape),
+        np.full(shape, math.cos(angle)),
+    )
+
+    with pytest.raises(ValueError, match="extends outside"):
+        compute_local_incidence(
+            dem_with_spike,
+            *los,
+            heights,
+            x_r,
+            y_r,
+            dem_source="nisar_cop30",
+            progress=False,
+        )
+
+    masked = compute_local_incidence(
+        dem_with_spike,
+        *los,
+        heights,
+        x_r,
+        y_r,
+        dem_source="nisar_cop30",
+        out_of_bounds="nan",
+        progress=False,
+    )
+    assert np.isnan(masked.values[0, 0])
+    assert np.isfinite(masked.values[2:, 2:]).all()
+
+
+def test_interpolate_radar_grid_to_dem_3d_and_2d_eager_and_dask():
+    da = pytest.importorskip("dask.array")
+    pytest.importorskip("scipy")
+
+    dem = _curved_dem(6, 8)
+    corr = xr.DataArray(
+        np.full(dem.shape, 25.0),
+        dims=("y", "x"),
+        coords=dem.coords,
+        attrs={"units": "m"},
+    )
+    heights = np.array([2000.0, 3500.0])
+    y_r = np.array([4299990.0, 4300120.0])
+    x_r = np.array([499990.0, 500140.0])
+    hh, yy, xx = np.meshgrid(heights, y_r, x_r, indexing="ij")
+    linear_3d = (
+        0.001 * (hh - 2000.0) + 0.002 * (yy - 4300000.0) + 0.003 * (xx - 500000.0)
+    )
+    screen_3d = xr.DataArray(
+        linear_3d,
+        dims=("radar_height", "radar_y", "radar_x"),
+        coords={"radar_height": heights, "radar_y": y_r, "radar_x": x_r},
+        name="hydro_tropo",
+        attrs={"units": "rad"},
+    )
+
+    eager = interpolate_radar_grid_to_dem(screen_3d, dem, vertical_correction_m=corr)
+    chunked = interpolate_radar_grid_to_dem(
+        screen_3d, dem, vertical_correction_m=corr, geometry_chunks=(3, 4)
+    )
+    assert isinstance(chunked.data, da.Array)
+
+    dxx, dyy = np.meshgrid(dem.coords["x"].values, dem.coords["y"].values)
+    expected = (
+        0.001 * (dem.values + 25.0 - 2000.0)
+        + 0.002 * (dyy - 4300000.0)
+        + 0.003 * (dxx - 500000.0)
+    )
+    np.testing.assert_allclose(eager.values, expected, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(chunked.compute().values, expected, rtol=1e-5, atol=1e-5)
+
+    # 2-D radar grid
+    screen_2d = xr.DataArray(
+        linear_3d[0],
+        dims=("radar_y", "radar_x"),
+        coords={"radar_y": y_r, "radar_x": x_r},
+        name="wet_tropo",
+        attrs={"units": "rad"},
+    )
+    out_2d = interpolate_radar_grid_to_dem(screen_2d, dem)
+    expected_2d = 0.002 * (dyy - 4300000.0) + 0.003 * (dxx - 500000.0)
+    np.testing.assert_allclose(out_2d.values, expected_2d, rtol=1e-5, atol=1e-5)
+
+
+def test_apply_phase_corrections_is_explicit_auditable_and_preserves_raw_and_close():
+    pytest.importorskip("scipy")
+    dem = _curved_dem(4, 4)
+    sr = xr.DataArray(0, name="spatial_ref", attrs={"epsg_code": 32613})
+    phase = xr.DataArray(
+        np.full((4, 4), 2.5, dtype=np.float32),
+        dims=("y", "x"),
+        coords=dem.coords,
+        attrs={
+            "units": "rad",
+            "phase_difference_definition": "reference_minus_secondary",
+        },
+    )
+    iono = xr.DataArray(
+        np.full((4, 4), 0.3, dtype=np.float32),
+        dims=("y", "x"),
+        coords=dem.coords,
+        attrs={"units": "rad", "source_variable": "ionospherePhaseScreen"},
+    )
+    hydro = xr.DataArray(
+        np.full((2, 2, 2), 0.2, dtype=np.float32),
+        dims=("radar_height", "radar_y", "radar_x"),
+        coords={
+            "radar_height": np.array([2000.0, 3500.0]),
+            "radar_y": np.array([4299990.0, 4300120.0]),
+            "radar_x": np.array([499990.0, 500140.0]),
+        },
+        attrs={"units": "rad", "source_variable": "hydrostaticTroposphericPhaseScreen"},
+    )
+    pair = xr.Dataset(
+        {"phase": phase, "ionosphere": iono, "hydro_tropo": hydro},
+        coords={"spatial_ref": sr},
+        attrs={"phase_difference_definition": "reference_minus_secondary"},
+    )
+    closed = []
+    pair.set_close(lambda: closed.append("ok"))
+
+    corrected = apply_phase_corrections(
+        pair,
+        layers=("ionosphere", "hydro_tropo"),
+        operations={"ionosphere": "subtract", "hydro_tropo": "add"},
+        dem=dem,
+        store_interpolated_layers=True,
+    )
+    # 2.5 - 0.3 + 0.2 = 2.4
+    np.testing.assert_allclose(corrected.phase_corrected.values, 2.4, atol=1e-5)
+    np.testing.assert_allclose(corrected.phase.values, 2.5, atol=1e-6)  # raw untouched
+    assert "hydro_tropo_on_phase_grid" in corrected
+    assert corrected.attrs["correction_layers_applied"] is True
+    history = json.loads(corrected.attrs["correction_history"])
+    assert [h["layer"] for h in history] == ["ionosphere", "hydro_tropo"]
+    assert [h["operation"] for h in history] == ["subtract", "add"]
+    corrected.close()
+    assert closed == ["ok"]
+
+    # Fail-loud guards
+    with pytest.raises(ValueError, match="operations must explicitly specify"):
+        apply_phase_corrections(pair, layers=("ionosphere",), operations={})
+    with pytest.raises(ValueError, match="requires a prepared DEM"):
+        apply_phase_corrections(
+            pair, layers=("hydro_tropo",), operations={"hydro_tropo": "subtract"}
+        )
+    with pytest.raises(TypeError, match="non-empty sequence"):
+        apply_phase_corrections(
+            pair, layers="ionosphere", operations={"ionosphere": "subtract"}
+        )
+
+
+def test_extract_station_contributors_end_to_end_with_forward_phase_and_lonlat():
+    pyproj = pytest.importorskip("pyproj")
+    y = np.array([4300040.0, 4300030.0, 4300020.0, 4300010.0, 4300000.0])
+    x = np.array([500000.0, 500010.0, 500020.0, 500030.0, 500040.0])
+    true_offset = 0.8
+    inc_rad = math.radians(35.0)
+    lam = 0.2384
+    dswe_true = 0.05
+    expected_phi = float(
+        compute_leinss_phase(
+            xr.DataArray(
+                dswe_true,
+                attrs={
+                    "units": "m",
+                    "dswe_difference_definition": "secondary_minus_reference",
+                },
+            ),
+            xr.DataArray(
+                inc_rad, attrs={"units": "rad", "incidence_angle_reference": "local"}
+            ),
+            wavelength_m=lam,
+        ).item()
+    )
+    pair = xr.Dataset(
+        {
+            "phase": xr.DataArray(
+                np.full((5, 5), expected_phi + true_offset, dtype=np.float32),
+                dims=("y", "x"),
+                coords={"y": y, "x": x},
+                attrs={
+                    "units": "rad",
+                    "phase_difference_definition": "reference_minus_secondary",
+                },
+            ),
+            "coherence": xr.DataArray(
+                np.full((5, 5), 0.75, dtype=np.float32),
+                dims=("y", "x"),
+                coords={"y": y, "x": x},
+            ),
+            "incidence_angle": xr.DataArray(
+                np.full((5, 5), inc_rad, dtype=np.float32),
+                dims=("y", "x"),
+                coords={"y": y, "x": x},
+                attrs={"units": "rad", "incidence_angle_reference": "local"},
+            ),
+        },
+        coords={"spatial_ref": xr.DataArray(0, attrs={"epsg_code": 32613})},
+        attrs={"phase_difference_definition": "reference_minus_secondary"},
+    )
+
+    to_lonlat = pyproj.Transformer.from_crs("EPSG:32613", "EPSG:4326", always_xy=True)
+    lon1, lat1 = to_lonlat.transform(500020.0, 4300020.0)
+    lon_out, lat_out = to_lonlat.transform(501000.0, 4301000.0)
+
+    stations = [
+        {"station_id": "s1", "lon": lon1, "lat": lat1, "expected_phase": expected_phi},
+        {"station_id": "s_out", "lon": lon_out, "lat": lat_out, "expected_phase": 0.0},
+    ]
+    contrib = extract_station_contributors(pair, stations, window_size=3)
+    assert contrib.exclusion_reason.values.tolist() == ["eligible", "outside_pair_grid"]
+    assert int(contrib.window_valid_count.values[0]) == 9
+
+    referenced = reference_phase(
+        pair,
+        contrib.observed_phase,
+        contrib.expected_phase,
+        contrib.weights,
+        contributor_id=contrib.contributor_id,
+        exclusion_reason=contrib.exclusion_reason,
+    )
+    assert referenced.attrs["phase_reference_offset_rad"] == pytest.approx(
+        true_offset, abs=1e-5
+    )
+    np.testing.assert_allclose(
+        referenced.phase_referenced.values, expected_phi, atol=1e-5
+    )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [MEDIAN_OFFSET_METHOD, MEAN_OFFSET_METHOD, COHERENCE_WEIGHTED_METHOD],
+)
+def test_reference_to_snow_free_mask_recovers_offset_and_checks_min_pixels(method):
+    coords = {"y": [20.0, 10.0], "x": [100.0, 110.0, 120.0]}
+    phase = xr.DataArray(
+        [[1.5, 1.5, 5.0], [1.5, 6.0, 7.0]],
+        dims=("y", "x"),
+        coords=coords,
+        attrs={
+            "units": "rad",
+            "phase_difference_definition": "reference_minus_secondary",
+        },
+    )
+    coh = xr.DataArray(np.full((2, 3), 0.8), dims=("y", "x"), coords=coords)
+    pair = xr.Dataset(
+        {"phase": phase, "coherence": coh},
+        attrs={"phase_difference_definition": "reference_minus_secondary"},
+    )
+    snow_free = xr.DataArray(
+        [[True, True, False], [True, False, False]],
+        dims=("y", "x"),
+        coords=coords,
+    )
+
+    res = reference_to_snow_free_mask(pair, snow_free, method=method, min_pixels=3)
+    assert res.attrs["phase_reference_offset_rad"] == pytest.approx(1.5, abs=1e-5)
+    assert res.attrs["phase_reference_status"] == "SUPPORTED_SNOW_FREE_MASK"
+    np.testing.assert_allclose(res.phase_referenced.values[0, 0], 0.0, atol=1e-5)
+
+    insufficient = reference_to_snow_free_mask(
+        pair, snow_free, method=method, min_pixels=10
+    )
+    assert bool(insufficient.reference_estimate_supported) is False
+    assert (
+        insufficient.attrs["phase_reference_status"]
+        == "UNSUPPORTED_INSUFFICIENT_SNOW_FREE_PIXELS"
+    )
+    assert np.isnan(insufficient.phase_referenced.values).all()
+
+
+def test_planar_and_elevation_ramp_estimation_and_lazy_application():
+    da = pytest.importorskip("dask.array")
+    dem = _curved_dem(8, 8)
+    xx, yy = np.meshgrid(dem.coords["x"].values, dem.coords["y"].values)
+    x0 = float(np.mean(dem.coords["x"].values))
+    y0 = float(np.mean(dem.coords["y"].values))
+    z0 = float(np.mean(dem.values))
+    ramp_true = 1.25 + 0.015 * (xx - x0) - 0.010 * (yy - y0) + 0.002 * (dem.values - z0)
+    signal_true = 0.0
+    pair = xr.Dataset(
+        {
+            "phase": xr.DataArray(
+                da.from_array(
+                    (ramp_true + signal_true).astype(np.float32), chunks=(4, 4)
+                ),
+                dims=("y", "x"),
+                coords=dem.coords,
+                attrs={
+                    "units": "rad",
+                    "phase_difference_definition": "reference_minus_secondary",
+                },
+            )
+        },
+        attrs={"phase_difference_definition": "reference_minus_secondary"},
+    )
+    est = estimate_reference_ramp(pair, terms=("constant", "x", "y", "z"), dem=dem)
+    assert est.attrs["ramp_status"] == "SUPPORTED"
+    assert est["ramp_coefficient"].sel(ramp_term="constant").item() == pytest.approx(
+        1.25, abs=1e-4
+    )
+    assert est["ramp_coefficient"].sel(ramp_term="x").item() == pytest.approx(
+        0.015, abs=1e-5
+    )
+    assert est["ramp_coefficient"].sel(ramp_term="y").item() == pytest.approx(
+        -0.010, abs=1e-5
+    )
+    assert est["ramp_coefficient"].sel(ramp_term="z").item() == pytest.approx(
+        0.002, abs=1e-4
+    )
+    assert est["ramp_residual_rms"].item() < 1e-4
+
+    deramped = apply_reference_ramp(pair, est, dem=dem)
+    assert isinstance(deramped.phase_referenced.data, da.Array)
+    np.testing.assert_allclose(
+        deramped.phase_referenced.compute().values, 0.0, atol=1e-4
+    )

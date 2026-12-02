@@ -16,7 +16,11 @@ import numpy as np
 import xarray as xr
 
 from .._precision import SCIENCE_FLOAT_DTYPE
-from ._geometry_dask import _dask_incidence_array, _normalize_geometry_chunks
+from ._geometry_dask import (
+    _dask_incidence_array,
+    _dask_scalar_3d_array,
+    _normalize_geometry_chunks,
+)
 
 DEMSource = Literal["nisar_cop30", "cop30", "tandem30", "srtm30"]
 """Named prepared DEM inputs supported by SnowIn geometry."""
@@ -220,6 +224,7 @@ def compute_local_incidence(
     require_vertical_datum_match: bool = False,
     dem_source: DEMSource = "cop30",
     geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
     progress: bool = True,
 ) -> xr.DataArray:
     """Compute terrain-surface incidence from a named DEM and GUNW LOS.
@@ -356,6 +361,8 @@ def compute_local_incidence(
     if any(value.shape != expected_shape for value in arrays):
         raise ValueError(f"LOS arrays must all have shape {expected_shape}")
 
+    if out_of_bounds not in {"raise", "nan"}:
+        raise ValueError("out_of_bounds must be 'raise' or 'nan'")
     sorted_height, _ = _sorted_axis(heights, arrays[0], 0)
     sorted_y, _ = _sorted_axis(y_radar, arrays[0], 1)
     sorted_x, _ = _sorted_axis(x_radar, arrays[0], 2)
@@ -363,7 +370,7 @@ def compute_local_incidence(
         raise ValueError(f"{source_label} contains no finite elevation values")
     lookup_axes = (sorted_height, sorted_y, sorted_x)
     point_axes = (elevation, y, x)
-    if any(
+    if out_of_bounds == "raise" and any(
         np.nanmin(point_axis) < lookup_axis[0]
         or np.nanmax(point_axis) > lookup_axis[-1]
         for point_axis, lookup_axis in zip(point_axes, lookup_axes)
@@ -380,17 +387,17 @@ def compute_local_incidence(
         _, values = _sorted_axis(x_radar, values, 2)
         sorted_arrays.append(values)
 
-    _progress("deriving terrain normals and incidence angles", progress)
-    dz_dy, dz_dx = np.gradient(elevation, dy, dx)
-    normal_x = -dz_dx
-    normal_y = -dz_dy
-    normal_z = np.ones_like(elevation)
-    magnitude = np.sqrt(normal_x**2 + normal_y**2 + normal_z**2)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        normal_x /= magnitude
-        normal_y /= magnitude
-        normal_z /= magnitude
     if geometry_chunks is None:
+        _progress("deriving terrain normals and incidence angles", progress)
+        dz_dy, dz_dx = np.gradient(elevation, dy, dx)
+        normal_x = -dz_dx
+        normal_y = -dz_dy
+        normal_z = np.ones_like(elevation)
+        magnitude = np.sqrt(normal_x**2 + normal_y**2 + normal_z**2)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            normal_x /= magnitude
+            normal_y /= magnitude
+            normal_z /= magnitude
         try:
             from scipy.interpolate import RegularGridInterpolator
         except ImportError as exc:
@@ -430,23 +437,22 @@ def compute_local_incidence(
             geometry_chunks, (elevation.shape[0], elevation.shape[1])
         )
         _progress(
-            f"building Dask-chunked incidence graph with chunks={chunk_shape}",
+            f"building blockwise Dask incidence graph with chunks={chunk_shape}",
             progress,
         )
         angle_out = _dask_incidence_array(
             elevation,
-            normal_x,
-            normal_y,
-            normal_z,
             x,
             y,
+            dx=dx,
+            dy=dy,
             chunk_shape=chunk_shape,
             sorted_height=sorted_height,
             sorted_y=sorted_y,
             sorted_x=sorted_x,
             arrays=tuple(sorted_arrays),  # type: ignore[arg-type]
         )
-        geometry_execution = "dask_chunked_prototype"
+        geometry_execution = "dask_blockwise"
         geometry_chunk_metadata = f"{chunk_shape[0]},{chunk_shape[1]}"
 
     result = xr.DataArray(
@@ -825,4 +831,191 @@ def _open_cop30_dem(
     return _open_dem(dem, x=x, y=y, epsg_code=epsg_code, dem_source="cop30")
 
 
-__all__ = ["DEMSource", "compute_local_incidence"]
+def interpolate_radar_grid_to_dem(
+    screen: xr.DataArray,
+    dem: xr.DataArray,
+    *,
+    vertical_correction_m: xr.DataArray | str | Path | None = None,
+    epsg_code: int | None = None,
+    geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
+) -> xr.DataArray:
+    """Interpolate a 3-D or 2-D NISAR radar-grid screen onto a prepared DEM grid.
+
+    Supports 3-D screens with dimensions ``('radar_height', 'radar_y', 'radar_x')``
+    (evaluated at ellipsoidal DEM height ``H + N``) and 2-D screens with
+    dimensions ``('radar_y', 'radar_x')``. Returns a Float32 ``xarray.DataArray``
+    aligned to ``dem`` on ``('y', 'x')``.
+    """
+    if not isinstance(screen, xr.DataArray):
+        raise TypeError("screen must be an xarray.DataArray")
+    if not isinstance(dem, xr.DataArray):
+        raise TypeError("dem must be an xarray.DataArray")
+    if dem.dims != ("y", "x"):
+        raise ValueError("dem must use dimensions ('y', 'x')")
+    _validate_dem_units(dem.attrs.get("units"), label="DEM DataArray", required=True)
+    if out_of_bounds not in {"raise", "nan"}:
+        raise ValueError("out_of_bounds must be 'raise' or 'nan'")
+
+    declared_epsg = dem.attrs.get("epsg_code")
+    effective_epsg = (
+        _integer_epsg_code(declared_epsg)
+        if declared_epsg is not None
+        else (_integer_epsg_code(epsg_code) if epsg_code is not None else None)
+    )
+    if vertical_correction_m is not None:
+        if isinstance(vertical_correction_m, (str, Path)):
+            vertical_correction_m = _open_vertical_correction(
+                vertical_correction_m,
+                x=np.asarray(dem.coords["x"].data),
+                y=np.asarray(dem.coords["y"].data),
+                epsg_code=effective_epsg,
+            )
+        elif isinstance(vertical_correction_m, xr.DataArray):
+            if (
+                vertical_correction_m.dims == ("y", "x")
+                and vertical_correction_m.attrs.get("epsg_code") is not None
+                and (
+                    vertical_correction_m.sizes != dem.sizes
+                    or not vertical_correction_m.coords["x"].equals(dem.coords["x"])
+                    or not vertical_correction_m.coords["y"].equals(dem.coords["y"])
+                )
+            ):
+                vertical_correction_m = _open_vertical_correction(
+                    vertical_correction_m,
+                    x=np.asarray(dem.coords["x"].data),
+                    y=np.asarray(dem.coords["y"].data),
+                    epsg_code=effective_epsg,
+                )
+            _validate_dem_units(
+                vertical_correction_m.attrs.get("units"),
+                label="vertical_correction_m DataArray",
+                required=True,
+            )
+        else:
+            raise TypeError("vertical_correction_m must be an xarray.DataArray or path")
+        elevation = np.asarray(dem.data, dtype=float) + np.asarray(
+            vertical_correction_m.data, dtype=float
+        )
+    else:
+        elevation = np.asarray(dem.data, dtype=float)
+
+    x = np.asarray(dem.coords["x"].data, dtype=float)
+    y = np.asarray(dem.coords["y"].data, dtype=float)
+    if not np.isfinite(elevation).any():
+        raise ValueError("DEM contains no finite elevation values")
+
+    if screen.dims == ("radar_height", "radar_y", "radar_x"):
+        heights = np.asarray(screen.coords["radar_height"].data, dtype=float)
+        y_radar = np.asarray(screen.coords["radar_y"].data, dtype=float)
+        x_radar = np.asarray(screen.coords["radar_x"].data, dtype=float)
+        values = np.asarray(screen.data, dtype=float)
+        sorted_height, values = _sorted_axis(heights, values, 0)
+        sorted_y, values = _sorted_axis(y_radar, values, 1)
+        sorted_x, values = _sorted_axis(x_radar, values, 2)
+        if out_of_bounds == "raise" and any(
+            np.nanmin(point_axis) < lookup_axis[0]
+            or np.nanmax(point_axis) > lookup_axis[-1]
+            for point_axis, lookup_axis in zip(
+                (elevation, y, x), (sorted_height, sorted_y, sorted_x)
+            )
+        ):
+            raise ValueError(
+                f"DEM surface or target grid extends outside radar-grid {screen.name or 'screen'} cube"
+            )
+        if geometry_chunks is None:
+            try:
+                from scipy.interpolate import RegularGridInterpolator
+            except ImportError as exc:
+                raise ImportError(
+                    "Radar-grid interpolation requires SnowIn's optional "
+                    "'geometry' extra (scipy)"
+                ) from exc
+            interpolator = RegularGridInterpolator(
+                (sorted_height, sorted_y, sorted_x),
+                values,
+                bounds_error=False,
+                fill_value=np.nan,
+            )
+            yy, xx = np.meshgrid(y, x, indexing="ij")
+            points = np.column_stack((elevation.ravel(), yy.ravel(), xx.ravel()))
+            out_data = (
+                interpolator(points)
+                .reshape(elevation.shape)
+                .astype(SCIENCE_FLOAT_DTYPE)
+            )
+            execution = "eager"
+        else:
+            chunk_shape = _normalize_geometry_chunks(
+                geometry_chunks, (elevation.shape[0], elevation.shape[1])
+            )
+            out_data = _dask_scalar_3d_array(
+                elevation,
+                x,
+                y,
+                chunk_shape=chunk_shape,
+                sorted_height=sorted_height,
+                sorted_y=sorted_y,
+                sorted_x=sorted_x,
+                values=values,
+            )
+            execution = "dask_blockwise"
+    elif screen.dims == ("radar_y", "radar_x"):
+        y_radar = np.asarray(screen.coords["radar_y"].data, dtype=float)
+        x_radar = np.asarray(screen.coords["radar_x"].data, dtype=float)
+        values = np.asarray(screen.data, dtype=float)
+        sorted_y, values = _sorted_axis(y_radar, values, 0)
+        sorted_x, values = _sorted_axis(x_radar, values, 1)
+        if out_of_bounds == "raise" and any(
+            np.nanmin(point_axis) < lookup_axis[0]
+            or np.nanmax(point_axis) > lookup_axis[-1]
+            for point_axis, lookup_axis in zip((y, x), (sorted_y, sorted_x))
+        ):
+            raise ValueError(
+                f"target grid extends outside 2-D radar-grid {screen.name or 'screen'}"
+            )
+        try:
+            from scipy.interpolate import RegularGridInterpolator
+        except ImportError as exc:
+            raise ImportError(
+                "Radar-grid interpolation requires SnowIn's optional "
+                "'geometry' extra (scipy)"
+            ) from exc
+        interpolator = RegularGridInterpolator(
+            (sorted_y, sorted_x),
+            values,
+            bounds_error=False,
+            fill_value=np.nan,
+        )
+        yy, xx = np.meshgrid(y, x, indexing="ij")
+        points = np.column_stack((yy.ravel(), xx.ravel()))
+        out_data = (
+            interpolator(points).reshape(elevation.shape).astype(SCIENCE_FLOAT_DTYPE)
+        )
+        execution = "eager"
+    else:
+        raise ValueError(
+            "screen must use dimensions ('radar_height', 'radar_y', 'radar_x') "
+            f"or ('radar_y', 'radar_x'); got {screen.dims!r}"
+        )
+
+    attrs = dict(screen.attrs)
+    attrs.update(
+        {
+            "interpolated_to_grid": "dem_phase_grid",
+            "interpolation_method": "linear",
+            "interpolation_execution": execution,
+            "out_of_bounds_policy": out_of_bounds,
+            "grid_mapping": "spatial_ref",
+        }
+    )
+    return xr.DataArray(
+        out_data,
+        dims=("y", "x"),
+        coords={"y": dem.coords["y"], "x": dem.coords["x"]},
+        name=screen.name or "radar_screen",
+        attrs=attrs,
+    )
+
+
+__all__ = ["DEMSource", "compute_local_incidence", "interpolate_radar_grid_to_dem"]

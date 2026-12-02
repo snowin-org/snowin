@@ -522,6 +522,7 @@ def compute_gunw_incidence(
     radar_cube_index: int = 0,
     incidence_resampling: str = "linear",
     geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
     progress: bool = True,
 ) -> xr.DataArray:
     """Compute incidence for an explicit GUNW and an already-open target.
@@ -675,6 +676,7 @@ def compute_gunw_incidence(
         require_vertical_datum_match=require_vertical_datum_match,
         dem_source=dem_source,
         geometry_chunks=geometry_chunks,
+        out_of_bounds=out_of_bounds,
         progress=progress,
     )
     source_metadata = _DEM_SOURCE_METADATA[dem_source]
