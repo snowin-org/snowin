@@ -17,6 +17,7 @@ import numpy as np
 import xarray as xr
 
 from .._precision import as_science_float
+from .._validation import resolve_epsg_code, synthesize_crs_wkt
 from ._nisar_hdf5 import (
     IDENTIFICATION_GROUP,
     RADAR_GRID_GROUP,
@@ -299,6 +300,13 @@ def open_gunw(
                 spatial_ref_attrs["epsg_code"] = _serializable_attrs(
                     {"epsg_code": dataset_epsg}
                 )["epsg_code"]
+        if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
+            try:
+                crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
+            except (TypeError, ValueError):
+                crs_wkt = None
+            if crs_wkt is not None:
+                spatial_ref_attrs["crs_wkt"] = crs_wkt
         spatial_ref = xr.DataArray(
             source_projection.data,
             attrs=spatial_ref_attrs,
@@ -397,7 +405,6 @@ def compute_gunw_incidence(
     incidence_source: str = "cop30_local",
     radar_cube_index: int = 0,
     incidence_resampling: str = "linear",
-    chunks: dict[str, int] | str | None = None,
     geometry_chunks: int | tuple[int, int] | None = None,
     progress: bool = True,
 ) -> xr.DataArray:
@@ -438,7 +445,14 @@ def compute_gunw_incidence(
         )
     if incidence_resampling not in {"linear", "nearest"}:
         raise ValueError("incidence_resampling must be 'linear' or 'nearest'")
-    epsg_code = target.spatial_ref.attrs.get("epsg_code")
+    spatial_ref_var = (
+        target.coords.get("spatial_ref")
+        if "spatial_ref" in target.coords
+        else target.data_vars.get("spatial_ref")
+    )
+    if spatial_ref_var is None:
+        raise ValueError("target is missing spatial_ref metadata")
+    epsg_code = resolve_epsg_code(spatial_ref_var)
     if epsg_code is None:
         raise ValueError("target spatial_ref is missing epsg_code")
     if incidence_source == "product_ellipsoid":
@@ -498,7 +512,12 @@ def compute_gunw_incidence(
                 "incidence_angle_radar_cube_index": radar_cube_index,
             }
         )
-        return as_science_float(incidence).rename("incidence_angle")
+        incidence_f32 = as_science_float(incidence)
+        incidence_f32 = incidence_f32.where(
+            (incidence_f32 >= 0.0) & (incidence_f32 < math.pi / 2.0)
+        )
+        incidence_f32.attrs = dict(incidence.attrs)
+        return incidence_f32.rename("incidence_angle")
 
     _progress("preparing DEM for local incidence", progress)
     target_x = np.asarray(target.coords["x"].data)
@@ -643,7 +662,7 @@ def add_gunw_incidence(
     )
     target.attrs["incidence_angle_status"] = "computed"
     if incidence.attrs.get("incidence_angle_reference") == "local":
-        target.attrs["incidence_angle_reference"] = "local terrain surface"
+        target.attrs["incidence_angle_reference"] = "local"
     target.attrs["incidence_angle_source"] = incidence.attrs.get(
         "incidence_angle_source", "explicit GUNW incidence calculation"
     )

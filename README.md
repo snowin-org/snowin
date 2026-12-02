@@ -7,7 +7,7 @@
 
 **InSAR-based snow water equivalent retrievals, built on xarray**
 
-**SnowIn** is a Python package for estimating pairwise changes (**ΔSWE**) and cumulative **SWE** from repeat-pass InSAR phase. It is built on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, allowing SnowIn to preserve labeled dimensions, coordinates, and retrieval metadata.
+**SnowIn** is a Python package for estimating pairwise changes (**ΔSWE**) and cumulative **ΔSWE** from repeat-pass InSAR phase. It is built on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, allowing SnowIn to preserve labeled dimensions, coordinates, and retrieval metadata.
 
 SnowIn implements published dry-snow phase-to-ΔSWE retrievals and the supporting operations needed to apply them reproducibly, including phase referencing, local incidence angle data generation, access to correction and quality information, and time-series accumulation of pairwise ΔSWE. The package currently includes retrievals based on [Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), and [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024). SnowIn currently works natively with NISAR [Geocoded Unwrapped Interferogram (GUNW)](https://nisar-docs.asf.alaska.edu/gunw/) products, with planned support for additional NISAR products and other satellite InSAR datasets.
 
@@ -114,7 +114,7 @@ equations, density/permittivity options, assumptions, and additional references.
 as radar wavelength. Terrain-local incidence is a separate, explicit operation using a user-prepared DEM.
 
 ```python
-from snowin import compute_leinss_dswe
+from snowin import compute_leinss_dswe, reference_phase
 from snowin.io import add_gunw_incidence, open_gunw
 
 with open_gunw("product.h5", chunks=None) as pair:
@@ -125,10 +125,14 @@ with open_gunw("product.h5", chunks=None) as pair:
         dem_source="nisar_cop30",
     )
 
+    # Apply an explicit phase reference (manual or contributor-based)
+    # before inverting dry-snow phase to pairwise ΔSWE.
+    referenced = reference_phase(pair, method="manual_offset", offset_rad=0.0)
+
     delta_swe = compute_leinss_dswe(
-        pair.phase,
-        pair.incidence_angle,
-        wavelength_m=pair.attrs["wavelength_m"],
+        referenced.phase_referenced,
+        referenced.incidence_angle,
+        wavelength_m=referenced.attrs["wavelength_m"],
     )
 ```
 

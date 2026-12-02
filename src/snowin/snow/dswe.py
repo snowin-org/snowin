@@ -16,6 +16,7 @@ import xarray as xr
 
 from .._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
+from .._validation import validate_matching_spatial_ref, validate_positive_scalar
 
 LEINSS_SNOW_PATH_CONSTANT = 1.59
 """Empirical dry-snow path constant in the Leinss approximation."""
@@ -36,14 +37,7 @@ OVEISGHARAN_A_THETA_COEFFICIENTS = (-0.6784, 0.2899, -0.8473)
 
 
 def _validate_positive_scalar(name: str, value: object) -> float:
-    if value is None:
-        raise TypeError(f"{name} is missing; provide a finite positive value")
-    if not isinstance(value, Real):
-        raise TypeError(f"{name} must be a finite positive scalar in SI units")
-    value_float = float(value)
-    if not math.isfinite(value_float) or value_float <= 0.0:
-        raise ValueError(f"{name} must be finite and > 0")
-    return value_float
+    return validate_positive_scalar(name, value)
 
 
 def _require_data_array(name: str, value: object) -> xr.DataArray:
@@ -84,6 +78,9 @@ def _validate_alignment(phase: xr.DataArray, incidence_angle: xr.DataArray) -> N
             raise ValueError(
                 f"phase and incidence_angle coordinates differ for dimension {dim!r}"
             )
+    validate_matching_spatial_ref(
+        phase, incidence_angle, label="phase and incidence_angle"
+    )
 
 
 def _validate_domain_block(
@@ -177,14 +174,20 @@ def _validate_common_inputs(
     require_canonical_phase(phase.attrs, "phase")
 
     _validate_alignment(phase, incidence_angle)
-    phase = as_science_float(phase)
+    phase = _validate_domain(
+        phase,
+        name="phase",
+        lower_bound=None,
+        upper_exclusive=None,
+        message="phase values must be finite; NaN is allowed",
+    )
     incidence_angle = _validate_incidence_domain(incidence_angle)
     resolved_wavelength = _validate_positive_scalar("wavelength_m", wavelength_m)
     wavelength_source = "explicit wavelength_m"
     return (
         phase,
         incidence_angle,
-        _validate_positive_scalar("wavelength_m", resolved_wavelength),
+        resolved_wavelength,
         incidence_reference,
         wavelength_source,
     )

@@ -7,6 +7,7 @@ affine transforms retain geospatial precision; public incidence is Float32.
 
 from __future__ import annotations
 
+import math
 from importlib import import_module
 from pathlib import Path
 from typing import Literal
@@ -253,18 +254,46 @@ def compute_local_incidence(
             "DEM DataArray epsg_code conflicts with the target epsg_code; "
             "reproject the DEM before local-incidence calculation"
         )
+    effective_epsg = (
+        _integer_epsg_code(declared_epsg)
+        if declared_epsg is not None
+        else (_integer_epsg_code(epsg_code) if epsg_code is not None else None)
+    )
+    if effective_epsg is not None:
+        _validate_projected_epsg(effective_epsg, label=source_label)
     if dem.dims != ("y", "x"):
         raise ValueError(f"{source_label} must use dimensions ('y', 'x')")
     dem_height_reference = str(dem.attrs.get("height_reference", "unknown")).lower()
-    if vertical_correction_m is not None and isinstance(
-        vertical_correction_m, (str, Path)
-    ):
-        vertical_correction_m = _open_vertical_correction(
-            vertical_correction_m,
-            x=np.asarray(dem.coords["x"].data),
-            y=np.asarray(dem.coords["y"].data),
-            epsg_code=dem.attrs.get("epsg_code"),
-        )
+    if vertical_correction_m is not None:
+        if isinstance(vertical_correction_m, (str, Path)):
+            vertical_correction_m = _open_vertical_correction(
+                vertical_correction_m,
+                x=np.asarray(dem.coords["x"].data),
+                y=np.asarray(dem.coords["y"].data),
+                epsg_code=effective_epsg,
+            )
+        elif isinstance(vertical_correction_m, xr.DataArray):
+            needs_reproject = (
+                vertical_correction_m.dims == ("y", "x")
+                and vertical_correction_m.attrs.get("epsg_code") is not None
+                and (
+                    vertical_correction_m.sizes != dem.sizes
+                    or not vertical_correction_m.coords["x"].equals(dem.coords["x"])
+                    or not vertical_correction_m.coords["y"].equals(dem.coords["y"])
+                    or (
+                        effective_epsg is not None
+                        and _integer_epsg_code(vertical_correction_m.attrs["epsg_code"])
+                        != effective_epsg
+                    )
+                )
+            )
+            if needs_reproject:
+                vertical_correction_m = _open_vertical_correction(
+                    vertical_correction_m,
+                    x=np.asarray(dem.coords["x"].data),
+                    y=np.asarray(dem.coords["y"].data),
+                    epsg_code=effective_epsg,
+                )
     correction_applied = vertical_correction_m is not None
     if (
         require_vertical_datum_match
@@ -330,6 +359,8 @@ def compute_local_incidence(
     sorted_height, _ = _sorted_axis(heights, arrays[0], 0)
     sorted_y, _ = _sorted_axis(y_radar, arrays[0], 1)
     sorted_x, _ = _sorted_axis(x_radar, arrays[0], 2)
+    if not np.isfinite(elevation).any():
+        raise ValueError(f"{source_label} contains no finite elevation values")
     lookup_axes = (sorted_height, sorted_y, sorted_x)
     point_axes = (elevation, y, x)
     if any(
@@ -388,6 +419,10 @@ def compute_local_incidence(
                 1.0,
             )
             angle = np.where(dot > 0.0, np.arccos(dot), np.nan)
+        angle_f32 = angle.astype(SCIENCE_FLOAT_DTYPE)
+        angle_out = np.where(angle_f32 >= math.pi / 2.0, np.nan, angle_f32).astype(
+            SCIENCE_FLOAT_DTYPE
+        )
         geometry_execution = "eager"
         geometry_chunk_metadata = "none"
     else:
@@ -398,7 +433,7 @@ def compute_local_incidence(
             f"building Dask-chunked incidence graph with chunks={chunk_shape}",
             progress,
         )
-        angle = _dask_incidence_array(
+        angle_out = _dask_incidence_array(
             elevation,
             normal_x,
             normal_y,
@@ -415,7 +450,7 @@ def compute_local_incidence(
         geometry_chunk_metadata = f"{chunk_shape[0]},{chunk_shape[1]}"
 
     result = xr.DataArray(
-        angle.astype(SCIENCE_FLOAT_DTYPE),
+        angle_out,
         dims=("y", "x"),
         coords={"y": dem.coords["y"], "x": dem.coords["x"]},
         name="incidence_angle",
@@ -470,6 +505,23 @@ def compute_local_incidence(
     return result
 
 
+def _validate_projected_epsg(epsg_code: int, *, label: str) -> None:
+    """Reject geographic CRSs (degrees) when projected metre slopes are required."""
+    for module_name, attr_name in (("rasterio.crs", "CRS"), ("pyproj", "CRS")):
+        try:
+            module = import_module(module_name)
+            crs_cls = getattr(module, attr_name)
+            crs = crs_cls.from_epsg(int(epsg_code))
+        except Exception:
+            continue
+        if not crs.is_projected:
+            raise ValueError(
+                f"{label} EPSG:{int(epsg_code)} is not a projected CRS; "
+                "local-incidence terrain gradients require projected metre coordinates"
+            )
+        return
+
+
 def _coordinate_transform(x: np.ndarray, y: np.ndarray):
     _require_rasterio()
     from rasterio.transform import from_origin
@@ -481,6 +533,22 @@ def _coordinate_transform(x: np.ndarray, y: np.ndarray):
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     return from_origin(float(np.min(x) - dx / 2), float(np.max(y) + dy / 2), dx, dy)
+
+
+def _axis_flip_flags(x: np.ndarray, y: np.ndarray) -> tuple[bool, bool]:
+    """Return (flip_y, flip_x) needed to put a regular grid in north-up east-right order."""
+    dx = _regular_axis_spacing("x", x)
+    dy = _regular_axis_spacing("y", y)
+    return dy > 0.0, dx < 0.0
+
+
+def _apply_flips(values: np.ndarray, *, flip_y: bool, flip_x: bool) -> np.ndarray:
+    result = values
+    if flip_y:
+        result = np.flip(result, axis=0)
+    if flip_x:
+        result = np.flip(result, axis=1)
+    return np.ascontiguousarray(result)
 
 
 def _open_vertical_correction(
@@ -521,7 +589,14 @@ def _open_vertical_correction(
         source_values = np.asarray(correction.data, dtype=float)
         source_x = np.asarray(correction.coords["x"].data)
         source_y = np.asarray(correction.coords["y"].data)
-        source_crs = int(correction_epsg)
+        flip_src_y, flip_src_x = _axis_flip_flags(source_x, source_y)
+        source_values = _apply_flips(
+            source_values, flip_y=flip_src_y, flip_x=flip_src_x
+        )
+        _require_rasterio()
+        from rasterio.crs import CRS
+
+        source_crs = CRS.from_epsg(_integer_epsg_code(correction_epsg))
         source_transform = _coordinate_transform(source_x, source_y)
         source_label = "xarray.DataArray"
     else:
@@ -556,10 +631,11 @@ def _open_vertical_correction(
     from rasterio.warp import reproject
 
     target = np.full((y.size, x.size), np.nan, dtype=float)
-    valid_source = np.isfinite(source_values).astype(SCIENCE_FLOAT_DTYPE)
+    valid_source = np.isfinite(source_values).astype(float)
     source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
+    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
     target_transform = _coordinate_transform(x, y)
-    weights = np.zeros_like(target, dtype=SCIENCE_FLOAT_DTYPE)
+    weights = np.zeros_like(target, dtype=float)
     reproject(
         source_filled,
         target,
@@ -581,6 +657,7 @@ def _open_vertical_correction(
     with np.errstate(divide="ignore", invalid="ignore"):
         target = target / weights
     target[weights <= 0] = np.nan
+    target = _apply_flips(target, flip_y=flip_dst_y, flip_x=flip_dst_x)
     if not np.isfinite(target).any():
         raise ValueError("vertical correction raster does not overlap the DEM grid")
     return xr.DataArray(
@@ -670,14 +747,19 @@ def _open_dem(
     from rasterio.warp import reproject
 
     if source_x is not None:
+        flip_src_y, flip_src_x = _axis_flip_flags(source_x, source_y)
+        source_values = _apply_flips(
+            source_values, flip_y=flip_src_y, flip_x=flip_src_x
+        )
         source_transform = _coordinate_transform(source_x, source_y)
         source_crs = CRS.from_epsg(int(source_crs))
     destination = np.full((y.size, x.size), np.nan, dtype=float)
-    valid_source = np.isfinite(source_values).astype(SCIENCE_FLOAT_DTYPE)
+    valid_source = np.isfinite(source_values).astype(float)
     source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
+    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
     target_transform = _coordinate_transform(x, y)
     target_crs = CRS.from_epsg(epsg_code)
-    weights = np.zeros_like(destination, dtype=SCIENCE_FLOAT_DTYPE)
+    weights = np.zeros_like(destination, dtype=float)
     reproject(
         source_filled,
         destination,
@@ -699,6 +781,7 @@ def _open_dem(
     with np.errstate(divide="ignore", invalid="ignore"):
         destination = destination / weights
     destination[weights <= 0] = np.nan
+    destination = _apply_flips(destination, flip_y=flip_dst_y, flip_x=flip_dst_x)
     if not np.isfinite(destination).any():
         raise ValueError(f"{source_label} does not overlap the GUNW phase grid")
     source_epsg_code = (

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from datetime import datetime
-from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -15,6 +13,7 @@ import xarray as xr
 from .._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION
 from .._precision import as_science_float
 from .._timestamps import iso_utc_timestamp, parse_utc_timestamp
+from .._validation import validate_positive_scalar
 from ._nisar_hdf5 import decode_hdf5_scalar
 
 __all__ = [
@@ -37,14 +36,7 @@ _KNOWN_PHASE_DEFINITIONS = {
 
 
 def _positive_scalar(name: str, value: object) -> float:
-    if value is None:
-        raise TypeError(f"{name} is missing; provide a finite positive value")
-    if not isinstance(value, Real):
-        raise TypeError(f"{name} must be a finite positive scalar")
-    result = float(value)
-    if not math.isfinite(result) or result <= 0:
-        raise ValueError(f"{name} must be finite and > 0")
-    return result
+    return validate_positive_scalar(name, value)
 
 
 def _iso_utc(value: object, name: str) -> str:

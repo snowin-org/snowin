@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from .._precision import SCIENCE_FLOAT_DTYPE
@@ -68,7 +70,10 @@ def _interpolate_incidence_chunk(
             1.0,
         )
         angle = np.where(dot > 0.0, np.arccos(dot), np.nan)
-    return angle.astype(SCIENCE_FLOAT_DTYPE)
+    angle_f32 = angle.astype(SCIENCE_FLOAT_DTYPE)
+    return np.where(angle_f32 >= math.pi / 2.0, np.nan, angle_f32).astype(
+        SCIENCE_FLOAT_DTYPE
+    )
 
 
 def _dask_incidence_array(

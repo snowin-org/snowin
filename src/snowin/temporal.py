@@ -10,11 +10,12 @@ import numpy as np
 import xarray as xr
 
 from ._phase_contract import DSWE_DEFINITION
-from ._precision import as_science_float
+from ._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from ._timestamps import parse_utc_timestamp
+from ._validation import validate_matching_spatial_ref
 
 _TEMPORAL_EDGE = "reference_to_secondary"
-_SUPPORTED_DSWE_UNITS = {"m", "meter", "meters"}
+_SUPPORTED_DSWE_UNITS = {"m", "meter", "meters", "metre", "metres"}
 
 
 def _parse_utc(value: object, name: str) -> datetime:
@@ -47,6 +48,7 @@ def _validate_alignment(
                 )
         elif not reference_coord.equals(candidate_coord):
             raise ValueError(f"{label} coordinates differ for {dimension!r}")
+    validate_matching_spatial_ref(reference, candidate, label=label)
 
 
 def _edge_data(edge: xr.Dataset, dswe_variable: str) -> xr.DataArray:
@@ -113,6 +115,7 @@ def accumulate_dswe(
     *,
     dswe_variable: str = "dswe",
     initial_time: str | None = None,
+    include_initial_epoch: bool = False,
 ) -> xr.Dataset:
     """Accumulate pairwise dSWE along one explicit chronological path.
 
@@ -120,7 +123,8 @@ def accumulate_dswe(
     variable. Edges must be supplied in path order, use the declared
     ``reference_to_secondary`` direction, and be contiguous in time: the next
     edge's reference acquisition must equal the prior edge's secondary
-    acquisition. Cumulative values are emitted at each edge's secondary time.
+    acquisition. Cumulative values are emitted at each edge's secondary time
+    (and optionally at the initial epoch when ``include_initial_epoch=True``).
     Each dSWE variable must explicitly declare
     ``dswe_difference_definition='secondary_minus_reference'``; this convention
     is never inferred from schema, Dataset attributes, or numeric values.
@@ -135,11 +139,11 @@ def accumulate_dswe(
         raise ValueError("edges must contain at least one temporal edge")
 
     records: list[dict[str, object]] = []
-    cumulative_values: list[xr.DataArray] = []
-    support_values: list[xr.DataArray] = []
+    edge_dswe_values: list[xr.DataArray] = []
+    edge_support_values: list[xr.DataArray] = []
     spatial_reference: xr.DataArray | None = None
-    cumulative: xr.DataArray | None = None
-    path_supported: xr.DataArray | None = None
+    first_edge: xr.Dataset | None = None
+    first_dswe_attrs: dict[str, object] = {}
     prior_secondary: datetime | None = None
 
     for index, edge in enumerate(edges):
@@ -173,23 +177,16 @@ def accumulate_dswe(
         support = _edge_support(edge, dswe)
         if spatial_reference is None:
             spatial_reference = dswe
-            cumulative = dswe.where(support).rename("cumulative_dswe")
-            path_supported = support.rename("temporal_path_supported")
+            first_edge = edge
+            first_dswe_attrs = dict(dswe.attrs)
         else:
+            assert first_edge is not None
+            validate_matching_spatial_ref(first_edge, edge, label=f"edge {index}")
             _validate_alignment(spatial_reference, dswe, label="dSWE edge")
             _validate_alignment(spatial_reference, support, label="edge support")
-            assert cumulative is not None
-            assert path_supported is not None
-            path_supported = (path_supported & support).rename(
-                "temporal_path_supported"
-            )
-            cumulative = (cumulative + dswe.where(support)).where(path_supported)
-            cumulative = cumulative.rename("cumulative_dswe")
 
-        assert cumulative is not None
-        assert path_supported is not None
-        cumulative_values.append(cumulative)
-        support_values.append(path_supported)
+        edge_dswe_values.append(dswe.where(support))
+        edge_support_values.append(support)
         records.append(
             {
                 "index": index,
@@ -200,24 +197,42 @@ def accumulate_dswe(
         prior_secondary = secondary_time
 
     assert spatial_reference is not None
+    assert first_edge is not None
+    time_strings = [str(record["secondary_time"]) for record in records]
+    if include_initial_epoch:
+        time_strings = [str(records[0]["reference_time"]), *time_strings]
+        zero_initial = xr.zeros_like(spatial_reference, dtype=SCIENCE_FLOAT_DTYPE)
+        true_initial = xr.ones_like(edge_support_values[0], dtype=bool)
+        edge_dswe_values = [zero_initial, *edge_dswe_values]
+        edge_support_values = [true_initial, *edge_support_values]
+
     times = np.array(
         [
-            datetime.fromisoformat(
-                str(record["secondary_time"]).replace("Z", "+00:00")
-            ).replace(tzinfo=None)
-            for record in records
+            datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
+            for ts in time_strings
         ],
         dtype="datetime64[ns]",
     )
-    cumulative_by_time = xr.concat(
-        cumulative_values,
-        dim=xr.IndexVariable("time", times),
-    ).rename("cumulative_dswe")
-    cumulative_by_time.attrs = dict(cumulative.attrs)
+    time_index = xr.IndexVariable("time", times)
+    stacked_support = xr.concat(edge_support_values, dim=time_index)
+    support_by_time = (
+        stacked_support.cumprod(dim="time")
+        .astype(bool)
+        .rename("temporal_path_supported")
+    )
+    stacked_dswe = xr.concat(edge_dswe_values, dim=time_index)
+    cumulative_sum = stacked_dswe.fillna(0.0).cumsum(dim="time", dtype=np.float64)
+    cumulative_by_time = (
+        as_science_float(cumulative_sum)
+        .where(support_by_time)
+        .rename("cumulative_dswe")
+    )
+    cumulative_by_time.attrs = dict(first_dswe_attrs)
     cumulative_by_time.attrs.update(
         {
             "units": "m",
             "quantity": "cumulative_dSWE",
+            "long_name": "cumulative change in snow water equivalent",
             "dswe_difference_definition": DSWE_DEFINITION,
             "path_start_time": records[0]["reference_time"],
             "path_end_time": records[-1]["secondary_time"],
@@ -225,19 +240,21 @@ def accumulate_dswe(
             "missing_support_policy": "propagate_missing; never substitute zero",
         }
     )
-    support_by_time = xr.concat(
-        support_values,
-        dim=xr.IndexVariable("time", times),
-    ).rename("temporal_path_supported")
     support_by_time.attrs = {
         "scope": "per_sample_and_path_endpoint",
         "meaning": "all pairwise dSWE edges through this endpoint are supported",
     }
+    output_coords: dict[str, xr.DataArray] = {}
+    if "spatial_ref" in first_edge.coords:
+        output_coords["spatial_ref"] = first_edge.coords["spatial_ref"]
+    elif "spatial_ref" in first_edge.data_vars:
+        output_coords["spatial_ref"] = first_edge.data_vars["spatial_ref"]
     return xr.Dataset(
         {
             "cumulative_dswe": cumulative_by_time,
             "temporal_path_supported": support_by_time,
         },
+        coords=output_coords or None,
         attrs={
             "temporal_accumulation": "strict_chronological_path",
             "dswe_difference_definition": DSWE_DEFINITION,
@@ -245,6 +262,7 @@ def accumulate_dswe(
             "path_start_time": records[0]["reference_time"],
             "path_end_time": records[-1]["secondary_time"],
             "temporal_edge_count": len(records),
+            "include_initial_epoch": bool(include_initial_epoch),
             "temporal_path_edges": json.dumps(records, sort_keys=True),
             "missing_support_policy": "propagate_missing; never substitute zero",
         },
