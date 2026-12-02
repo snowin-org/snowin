@@ -683,9 +683,7 @@ def test_nisar_adapter_chunked_geometry_is_lazy_and_matches_eager(tmp_path):
                 geometry_chunks=(1, 1),
                 progress=False,
             )
-        assert chunked.incidence_angle.attrs["geometry_execution"] == (
-            "dask_chunked_prototype"
-        )
+        assert chunked.incidence_angle.attrs["geometry_execution"] == ("dask_blockwise")
         assert chunked.incidence_angle.attrs["geometry_chunks"] == "1,1"
         assert hasattr(chunked.incidence_angle.data, "chunks")
         np.testing.assert_allclose(

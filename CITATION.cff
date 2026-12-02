@@ -5,7 +5,9 @@ message: >-
   primary scientific publication relevant to your retrieval method.
 type: software
 authors:
-  - name: SnowIn contributors
+  - family-names: Tarricone
+    given-names: Jack
+    orcid: "https://orcid.org/0000-0001-9499-3354"
 repository-code: https://github.com/snowin-org/snowin
 url: https://github.com/snowin-org/snowin
 license: Apache-2.0

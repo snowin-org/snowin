@@ -1,11 +1,17 @@
 from .dswe import (
     compute_guneriussen_dswe,
+    compute_guneriussen_phase,
     compute_leinss_dswe,
+    compute_leinss_phase,
     compute_oveisgharan_dswe,
+    compute_oveisgharan_phase,
 )
 
 __all__ = [
     "compute_guneriussen_dswe",
+    "compute_guneriussen_phase",
     "compute_leinss_dswe",
+    "compute_leinss_phase",
     "compute_oveisgharan_dswe",
+    "compute_oveisgharan_phase",
 ]

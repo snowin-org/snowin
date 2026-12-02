@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
-  { name = "SnowIn contributors" }
+  { name = "Jack Tarricone" }
 ]
 dependencies = [
   "numpy>=1.26",
@@ -28,6 +28,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/snowin-org/snowin"
+Documentation = "https://snowin-org.github.io/snowin/"
 Repository = "https://github.com/snowin-org/snowin"
 Issues = "https://github.com/snowin-org/snowin/issues"
 
@@ -42,6 +43,7 @@ geometry = [
   "scipy>=1.10",
 ]
 dask = ["dask[array]>=2024.1"]
+all = ["snowin[nisar,geometry,dask]"]
 
 [dependency-groups]
 dev = [

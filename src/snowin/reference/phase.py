@@ -9,6 +9,7 @@ import xarray as xr
 
 from .._phase_contract import PHASE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
+from .._validation import preserve_close_callback, validate_finite_scalar
 
 REFERENCE_CONTRIBUTOR_DIM = "reference_contributor"
 MANUAL_OFFSET_METHOD = "manual_offset"
@@ -130,12 +131,14 @@ def estimate_reference_offset(
             f"{sorted(REFERENCE_METHODS)}"
         )
     if method == MANUAL_OFFSET_METHOD:
-        if offset_rad is None or not np.isfinite(offset_rad):
-            raise ValueError("manual_offset requires a finite offset_rad")
+        try:
+            validated_offset = validate_finite_scalar("offset_rad", offset_rad)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("manual_offset requires a finite offset_rad") from exc
         result = xr.Dataset(
             {
                 "reference_offset_rad": xr.DataArray(
-                    SCIENCE_FLOAT_DTYPE.type(offset_rad)
+                    SCIENCE_FLOAT_DTYPE.type(validated_offset)
                 ),
                 "reference_total_weight": xr.DataArray(
                     SCIENCE_FLOAT_DTYPE.type(np.nan)
@@ -213,10 +216,10 @@ def estimate_reference_offset(
         (weight * residual).where(eligible).rename("reference_weighted_contribution")
     )
     total_weight = weight.where(eligible).sum(
-        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=SCIENCE_FLOAT_DTYPE
+        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=np.float64
     )
     numerator = contribution.sum(
-        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=SCIENCE_FLOAT_DTYPE
+        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=np.float64
     )
     eligible_count = eligible.sum(dim=REFERENCE_CONTRIBUTOR_DIM)
     total_weight_value = _scalar_value(total_weight)
@@ -228,23 +231,24 @@ def estimate_reference_offset(
         if method == SINGLE_STATION_METHOD:
             offset = _scalar_value(
                 residual.where(eligible).sum(
-                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=SCIENCE_FLOAT_DTYPE
+                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=np.float64
                 )
             )
         elif method == MEAN_OFFSET_METHOD:
             offset = _scalar_value(
                 residual.where(eligible).mean(
-                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=SCIENCE_FLOAT_DTYPE
+                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=np.float64
                 )
             )
         elif method == MEDIAN_OFFSET_METHOD:
-            # Xarray's nanmedian rewrites a full-dimensional reduction to
-            # axis=None, which Dask rejects. Contributors are a validated 1-D
-            # vector; reducing its named axis directly preserves the same median.
-            offset = _scalar_value(
-                residual.where(eligible).reduce(
-                    np.nanmedian, dim=REFERENCE_CONTRIBUTOR_DIM
-                )
+            # Materialize the validated 1-D eligible residual vector to NumPy
+            # before computing nanmedian; Dask raises NotImplementedError for
+            # multi-chunk nanmedian even though a scalar reduction is eager.
+            eligible_residual_data = residual.where(eligible).data
+            if hasattr(eligible_residual_data, "compute"):
+                eligible_residual_data = eligible_residual_data.compute()
+            offset = float(
+                np.nanmedian(np.asarray(eligible_residual_data, dtype=np.float64))
             )
         elif total_weight_value > 0:
             offset = _scalar_value(numerator / total_weight)
@@ -414,7 +418,7 @@ def apply_reference_offset(
             result[name] = (
                 as_science_float(variable) if variable.dtype.kind == "f" else variable
             )
-    return result
+    return preserve_close_callback(pair, result)
 
 
 def reference_phase(

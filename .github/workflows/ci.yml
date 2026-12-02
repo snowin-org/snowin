@@ -23,6 +23,10 @@ jobs:
           cache: pip
 
       - name: Install SnowIn and development dependencies
+        env:
+          # GCC 14 promotes legacy C function-pointer warnings to errors when
+          # building transitive sdist dependencies (e.g. snaphu on Python 3.14).
+          CFLAGS: "-Wno-incompatible-pointer-types"
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[nisar,geometry,dask]" --group dev

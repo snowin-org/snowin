@@ -17,6 +17,12 @@ import numpy as np
 import xarray as xr
 
 from .._precision import as_science_float
+from .._validation import (
+    preserve_close_callback,
+    resolve_epsg_code,
+    synthesize_crs_wkt,
+    validate_matching_spatial_ref,
+)
 from ._nisar_hdf5 import (
     IDENTIFICATION_GROUP,
     RADAR_GRID_GROUP,
@@ -48,6 +54,75 @@ from .phase_normalization import (
 _SPEED_OF_LIGHT_M_S = 299_792_458.0
 
 _KNOWN_SOURCE_ANGLE_UNITS = {"degree", "degrees", "deg"}
+_SUPPORTED_POLARIZATIONS = {"HH", "VV", "HV", "VH"}
+
+
+def decode_gunw_wrs_mask(
+    wrs_mask: xr.DataArray,
+    *,
+    fill_value: int = 255,
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Decode a NISAR GUNW WRS subswath/water mask into boolean support layers.
+
+    The low byte of the NISAR GUNW ``mask`` layer encodes three decimal digits:
+    water (hundreds), reference subswath (tens), and secondary subswath (ones).
+    Samples matching ``fill_value`` (or ``NaN`` when masked on load) or having
+    either subswath digit equal to zero are marked unsupported in
+    ``product_valid``. ``water_mask`` flags non-fill samples with a non-zero
+    water digit. Dask backing is preserved lazily when present.
+    """
+    if not isinstance(wrs_mask, xr.DataArray):
+        raise TypeError("wrs_mask must be an xarray.DataArray")
+    if wrs_mask.dtype.kind not in "iuf":
+        raise TypeError("GUNW WRS mask must contain numeric integer or float values")
+    if (
+        wrs_mask.dtype.kind == "i"
+        and not hasattr(wrs_mask.data, "compute")
+        and bool(np.any(np.asarray(wrs_mask.data) < 0))
+    ):
+        raise ValueError("GUNW WRS mask must contain non-negative integer values")
+
+    if wrs_mask.dtype.kind == "f":
+        finite = np.isfinite(wrs_mask)
+        non_negative = finite & (wrs_mask >= 0)
+        raw_int = wrs_mask.where(non_negative, float(fill_value)).astype(np.uint64)
+    else:
+        non_negative = (
+            wrs_mask >= 0
+            if wrs_mask.dtype.kind == "i"
+            else xr.ones_like(wrs_mask, dtype=bool)
+        )
+        raw_int = wrs_mask.where(non_negative, fill_value).astype(np.uint64)
+
+    low_byte = np.bitwise_and(raw_int, np.uint64(0xFF))
+    water_digit = low_byte // np.uint64(100)
+    reference_subswath = (low_byte // np.uint64(10)) % np.uint64(10)
+    secondary_subswath = low_byte % np.uint64(10)
+    not_fill = non_negative & (raw_int != np.uint64(fill_value))
+
+    product_valid = (
+        not_fill & (reference_subswath > 0) & (secondary_subswath > 0)
+    ).rename("product_valid")
+    product_valid.attrs = {
+        "units": "1",
+        "long_name": "valid NISAR GUNW reference and secondary subswath support",
+        "source_variable": str(wrs_mask.name or "mask"),
+        "definition": (
+            "non-fill GUNW WRS mask pixel with positive reference and secondary "
+            "subswath digits"
+        ),
+        "grid_mapping": "spatial_ref",
+    }
+
+    water_mask = (not_fill & (water_digit > 0)).rename("water_mask")
+    water_mask.attrs = {
+        "units": "1",
+        "long_name": "NISAR GUNW WRS water flag",
+        "source_variable": str(wrs_mask.name or "mask"),
+        "definition": "non-fill GUNW WRS mask pixel with positive water digit",
+        "grid_mapping": "spatial_ref",
+    }
+    return product_valid, water_mask
 
 
 def read_gunw_wavelength_m(
@@ -79,7 +154,7 @@ def _open_nisar_gunw_layer(
     frequency: str,
     polarization: str | None,
     chunks: dict[str, int] | str | None,
-) -> tuple[Any, xr.Dataset, str]:
+) -> tuple[Any, xr.Dataset, str, xr.DataArray | None]:
     """Open a GUNW layer through nisar_pytools and return its owning tree."""
     try:
         from nisar_pytools import open_nisar
@@ -91,20 +166,25 @@ def _open_nisar_gunw_layer(
 
     tree = open_nisar(path, chunks=chunks)
     try:
-        layer_path = f"science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram"
-        available = list(tree[layer_path].children)
+        unwrapped_path = f"science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram"
+        unwrapped_node = tree[unwrapped_path]
+        available = list(unwrapped_node.children)
         if polarization is None:
-            polarization = next((pol for pol in ("HH", "VV") if pol in available), None)
+            polarization = next(
+                (pol for pol in ("HH", "VV", "HV", "VH") if pol in available), None
+            )
         if polarization is None or polarization not in available:
             raise ValueError(
-                "GUNW does not contain the requested HH or VV unwrapped phase "
-                f"layer; available polarizations: {available}"
+                "GUNW does not contain the requested unwrapped phase "
+                f"polarization layer; available polarizations: {available}"
             )
-        layer_path = f"{layer_path}/{polarization}"
+        layer_path = f"{unwrapped_path}/{polarization}"
         layer = tree[layer_path].to_dataset()
         if not isinstance(layer, xr.Dataset):
             raise TypeError("nisar_pytools did not expose the GUNW layer as a Dataset")
-        return tree, layer, polarization
+        parent_ds = unwrapped_node.to_dataset()
+        wrs_mask = parent_ds.get("mask")
+        return tree, layer, polarization, wrs_mask
     except Exception:
         # nisar_pytools owns the HDF5 handle through a DataTree finalizer.
         # Dropping this reference releases it on exceptional open paths.
@@ -162,10 +242,10 @@ def open_gunw(
     path = Path(gunw_file).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"GUNW file not found: {path}")
-    if polarization is not None and polarization not in {"HH", "VV"}:
-        raise ValueError("polarization must be 'HH', 'VV', or None")
+    if polarization is not None and polarization not in _SUPPORTED_POLARIZATIONS:
+        raise ValueError("polarization must be 'HH', 'VV', 'HV', 'VH', or None")
     _progress(f"opening GUNW phase data from {path.name}", progress)
-    tree, phase_ds, pol = _open_nisar_gunw_layer(
+    tree, phase_ds, pol, wrs_mask = _open_nisar_gunw_layer(
         path,
         frequency=frequency,
         polarization=polarization,
@@ -236,6 +316,25 @@ def open_gunw(
                     name=snowin_name,
                 )
 
+        if (
+            wrs_mask is not None
+            and wrs_mask.dims == ("y", "x")
+            and wrs_mask.shape == raw_phase.shape
+        ):
+            aligned_mask = xr.DataArray(
+                wrs_mask.data,
+                dims=("y", "x"),
+                coords={
+                    "y": raw_phase.coords["y"],
+                    "x": raw_phase.coords["x"],
+                },
+                attrs=_serializable_attrs(wrs_mask.attrs),
+                name="mask",
+            )
+            product_valid, water_mask = decode_gunw_wrs_mask(aligned_mask)
+            additional["product_valid"] = product_valid
+            additional["water_mask"] = water_mask
+
         radar_grid_path = "science/LSAR/GUNW/metadata/radarGrid"
         try:
             radar_grid = tree[radar_grid_path].to_dataset()
@@ -299,12 +398,29 @@ def open_gunw(
                 spatial_ref_attrs["epsg_code"] = _serializable_attrs(
                     {"epsg_code": dataset_epsg}
                 )["epsg_code"]
+        if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
+            try:
+                crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
+            except (TypeError, ValueError):
+                crs_wkt = None
+            if crs_wkt is not None:
+                spatial_ref_attrs["crs_wkt"] = crs_wkt
         spatial_ref = xr.DataArray(
             source_projection.data,
             attrs=spatial_ref_attrs,
             name="spatial_ref",
         )
         granule_id = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/granuleId")
+        ident_metadata: dict[str, Any] = {}
+        for h5_key, attr_key in (
+            ("trackNumber", "track"),
+            ("frameNumber", "frame"),
+            ("orbitPassDirection", "orbit_pass_direction"),
+            ("lookDirection", "look_direction"),
+        ):
+            ident_val = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/{h5_key}")
+            if ident_val is not None:
+                ident_metadata[attr_key] = ident_val
         source_paths = {
             "phase": (
                 f"/science/LSAR/GUNW/grids/{frequency}/"
@@ -315,6 +431,12 @@ def open_gunw(
             ),
         }
         optional_layer_paths = {
+            "product_valid": (
+                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
+            ),
+            "water_mask": (
+                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
+            ),
             "ionosphere": (
                 f"/science/LSAR/GUNW/grids/{frequency}/"
                 f"unwrappedInterferogram/{pol}/ionospherePhaseScreen"
@@ -349,7 +471,9 @@ def open_gunw(
                 if wavelength_m is not None
                 else "NISAR GUNW centerFrequency metadata via c/f"
             ),
+            "polarization": pol,
             "incidence_angle_status": "not_computed",
+            **ident_metadata,
         }
         result = _build_phase_normalized_dataset(
             raw_phase,
@@ -397,8 +521,8 @@ def compute_gunw_incidence(
     incidence_source: str = "cop30_local",
     radar_cube_index: int = 0,
     incidence_resampling: str = "linear",
-    chunks: dict[str, int] | str | None = None,
     geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
     progress: bool = True,
 ) -> xr.DataArray:
     """Compute incidence for an explicit GUNW and an already-open target.
@@ -438,7 +562,14 @@ def compute_gunw_incidence(
         )
     if incidence_resampling not in {"linear", "nearest"}:
         raise ValueError("incidence_resampling must be 'linear' or 'nearest'")
-    epsg_code = target.spatial_ref.attrs.get("epsg_code")
+    spatial_ref_var = (
+        target.coords.get("spatial_ref")
+        if "spatial_ref" in target.coords
+        else target.data_vars.get("spatial_ref")
+    )
+    if spatial_ref_var is None:
+        raise ValueError("target is missing spatial_ref metadata")
+    epsg_code = resolve_epsg_code(spatial_ref_var)
     if epsg_code is None:
         raise ValueError("target spatial_ref is missing epsg_code")
     if incidence_source == "product_ellipsoid":
@@ -498,7 +629,12 @@ def compute_gunw_incidence(
                 "incidence_angle_radar_cube_index": radar_cube_index,
             }
         )
-        return as_science_float(incidence).rename("incidence_angle")
+        incidence_f32 = as_science_float(incidence)
+        incidence_f32 = incidence_f32.where(
+            (incidence_f32 >= 0.0) & (incidence_f32 < math.pi / 2.0)
+        )
+        incidence_f32.attrs = dict(incidence.attrs)
+        return incidence_f32.rename("incidence_angle")
 
     _progress("preparing DEM for local incidence", progress)
     target_x = np.asarray(target.coords["x"].data)
@@ -540,6 +676,7 @@ def compute_gunw_incidence(
         require_vertical_datum_match=require_vertical_datum_match,
         dem_source=dem_source,
         geometry_chunks=geometry_chunks,
+        out_of_bounds=out_of_bounds,
         progress=progress,
     )
     source_metadata = _DEM_SOURCE_METADATA[dem_source]
@@ -643,7 +780,7 @@ def add_gunw_incidence(
     )
     target.attrs["incidence_angle_status"] = "computed"
     if incidence.attrs.get("incidence_angle_reference") == "local":
-        target.attrs["incidence_angle_reference"] = "local terrain surface"
+        target.attrs["incidence_angle_reference"] = "local"
     target.attrs["incidence_angle_source"] = incidence.attrs.get(
         "incidence_angle_source", "explicit GUNW incidence calculation"
     )
@@ -674,11 +811,80 @@ def add_gunw_incidence(
     return target
 
 
+def attach_incidence(
+    pair: xr.Dataset,
+    incidence: xr.DataArray,
+) -> xr.Dataset:
+    """Attach a precomputed, grid-aligned incidence angle raster to a pair Dataset.
+
+    Intended for track/frame reuse where terrain-local incidence is computed
+    once and attached to every interferometric pair on the same grid. Validates
+    dimensions, coordinates, CRS metadata, radian units, and incidence reference
+    without modifying ``pair`` in place, while preserving lazy file-handle
+    ownership via the close callback.
+    """
+    if not isinstance(pair, xr.Dataset) or "phase" not in pair:
+        raise TypeError("pair must be an xarray.Dataset containing 'phase'")
+    if not isinstance(incidence, xr.DataArray):
+        raise TypeError("incidence must be an xarray.DataArray")
+    _require_aligned(pair["phase"], incidence)
+    validate_matching_spatial_ref(pair, incidence, label="pair and incidence_angle")
+
+    units = incidence.attrs.get("units")
+    if units not in {"rad", "radian", "radians"}:
+        raise ValueError(
+            f"incidence units {units!r} are missing or unsupported; expected radians"
+        )
+    incidence_ref = incidence.attrs.get("incidence_angle_reference")
+    if incidence_ref not in {"local", "ellipsoid"}:
+        raise ValueError(
+            f"incidence_angle_reference {incidence_ref!r} is missing or unsupported; "
+            "expected 'local' or 'ellipsoid'"
+        )
+
+    incidence_f32 = as_science_float(incidence).rename("incidence_angle")
+    incidence_f32.attrs = _serializable_attrs(incidence.attrs)
+    incidence_f32.attrs.update({"units": "rad", "grid_mapping": "spatial_ref"})
+    geometry_valid = (
+        np.isfinite(incidence_f32)
+        & (incidence_f32 >= 0.0)
+        & (incidence_f32 < math.pi / 2.0)
+    ).rename("geometry_valid")
+    geometry_valid.attrs = {
+        "units": "1",
+        "long_name": "valid incidence geometry support",
+        "definition": "incidence_angle is finite and in [0, pi/2)",
+        "incidence_angle_reference": incidence_ref,
+        "grid_mapping": "spatial_ref",
+    }
+
+    result = pair.copy(deep=False)
+    for name, variable in result.data_vars.items():
+        if name != "spatial_ref" and variable.dtype.kind == "f":
+            result[name] = as_science_float(variable)
+    result["incidence_angle"] = incidence_f32
+    result["geometry_valid"] = geometry_valid
+    result.attrs = dict(pair.attrs)
+    result.attrs.update(
+        {
+            key: value
+            for key, value in incidence_f32.attrs.items()
+            if key not in {"units", "long_name", "definition", "grid_mapping"}
+        }
+    )
+    result.attrs["snowin_data_state"] = "retrieval_ready_pair"
+    result.attrs["incidence_angle_status"] = "attached"
+    result.attrs["incidence_angle_reference"] = incidence_ref
+    return preserve_close_callback(pair, result)
+
+
 __all__ = [
     "NISAR_GUNW_PHASE_TRANSFORM",
     "NISAR_GUNW_SOURCE_PHASE_DEFINITION",
     "add_gunw_incidence",
+    "attach_incidence",
     "compute_gunw_incidence",
+    "decode_gunw_wrs_mask",
     "normalize_gunw_pair",
     "open_gunw",
     "read_gunw_wavelength_m",
