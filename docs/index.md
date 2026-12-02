@@ -7,19 +7,9 @@ SnowIn is an open-source Python package for estimating pairwise and cumulative d
 !!! note "Early development"
     SnowIn (`0.1.0`) is in active early development and is not yet published to PyPI or conda-forge. Pin a specific Git commit for reproducible analyses and review the [repository changelog](https://github.com/snowin-org/snowin/blob/main/CHANGELOG.md) for updates.
 
-## Workflow overview
+## Why SnowIn
 
 SnowIn consolidates the scientific layer for repeat-pass InSAR snow analysis into a tested, xarray-native API with explicit conventions (`phase = φ_reference - φ_secondary`, `ΔSWE = SWE_secondary - SWE_reference`), preserved coordinates and provenance attributes, and optional Dask support—without silently applying atmospheric corrections, coherence thresholds, or hidden tuning.
-
-```mermaid
-flowchart LR
-    A["NISAR GUNW + NISAR_DEM"] --> B["open_gunw()"]
-    B --> C["add_gunw_incidence()"]
-    C --> D["apply_phase_corrections()<br/>(optional, explicit)"]
-    D --> E["reference_phase()<br/>(station / snow-free / manual)"]
-    E --> F["compute_*_dswe()"]
-    F --> G["accumulate_dswe()"]
-```
 
 ## Installation
 
