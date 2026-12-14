@@ -2,6 +2,22 @@
 
 ## 0.1.0 (unreleased)
 
+### Phase referencing input checks
+
+- `extract_station_contributors` accepts expected phase only as an
+  `xarray.DataArray` declaring `units='rad'` and
+  `phase_difference_definition` (such as `compute_*_phase` output). Plain
+  numbers, as a sequence argument or an `expected_phase` key in station
+  records, are rejected because they carry no sign convention.
+- `extract_station_contributors` copies `incidence_angle_reference` only when
+  the source incidence declares it, instead of defaulting to `local`.
+- `reference_to_snow_free_mask` now references the requested `phase_variable`
+  in every case, including pairs without a `phase` variable and the
+  insufficient-pixel path.
+- Weights, masks, DEMs and expected-phase grids passed to the snow-free,
+  station and ramp functions must match the phase grid size and any x/y
+  coordinates they carry. Ramp and station support masks must be boolean.
+
 ### DEM default
 
 - `compute_local_incidence` now defaults to `dem_source="nisar_cop30"`
