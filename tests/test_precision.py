@@ -1,6 +1,7 @@
 """Package-wide Float32 science boundaries, with native coordinate precision."""
 
 import math
+import sys
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -397,6 +398,7 @@ def test_support_precision_preserves_unknowns_and_integer_and_boolean_masks(lazy
 
 @pytest.mark.parametrize("lazy", [False, True])
 def test_local_incidence_science_precision_preserves_geometry_grid(lazy):
+    pytest.importorskip("scipy")
     shape = (2, 2, 2)
     dem = _array([[100, 100], [100, np.nan]], attrs={"units": "m", "epsg_code": 32611})
     incidence = compute_local_incidence(
@@ -425,6 +427,29 @@ def test_local_incidence_science_precision_preserves_geometry_grid(lazy):
         atol=1e-7,
         equal_nan=True,
     )
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_local_incidence_reports_geometry_extra_when_scipy_missing(monkeypatch, lazy):
+    if lazy:
+        pytest.importorskip("dask.array")
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    monkeypatch.setitem(sys.modules, "scipy.interpolate", None)
+    shape = (2, 2, 2)
+    dem = _array([[100, 100], [100, 100]], attrs={"units": "m", "epsg_code": 32611})
+    with pytest.raises(ImportError, match="'geometry' extra"):
+        compute_local_incidence(
+            dem,
+            np.full(shape, math.sin(ANGLE)),
+            np.zeros(shape),
+            np.full(shape, math.cos(ANGLE)),
+            np.array([0, 200]),
+            COORDS["x"],
+            COORDS["y"],
+            epsg_code=32611,
+            geometry_chunks=(1, 1) if lazy else None,
+            progress=False,
+        )
 
 
 @pytest.mark.parametrize("resample", [False, True])
