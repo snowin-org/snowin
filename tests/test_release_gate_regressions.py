@@ -184,6 +184,7 @@ def test_vertical_correction_dataarray_reprojects_and_uses_explicit_epsg():
         epsg_code=32613,
         vertical_correction_m=corr,
         require_vertical_datum_match=True,
+        dem_source="cop30",
         progress=False,
     )
     np.testing.assert_allclose(incidence.values, angle, atol=1e-6)

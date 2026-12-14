@@ -2,6 +2,13 @@
 
 ## 0.1.0 (unreleased)
 
+### DEM default
+
+- `compute_local_incidence` now defaults to `dem_source="nisar_cop30"`
+  (NISAR-modified Copernicus DEM, WGS84 ellipsoidal), matching the NISAR
+  entry points. Orthometric COP30 input must now be declared with
+  `dem_source="cop30"`. The private `_open_cop30_dem` helper is removed.
+
 ### Release preparation
 
 - Harmonize software citation and package metadata, document commit-pinned
