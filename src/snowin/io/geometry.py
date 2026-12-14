@@ -222,7 +222,7 @@ def compute_local_incidence(
     epsg_code: int | None = None,
     vertical_correction_m: xr.DataArray | str | Path | None = None,
     require_vertical_datum_match: bool = False,
-    dem_source: DEMSource = "cop30",
+    dem_source: DEMSource = "nisar_cop30",
     geometry_chunks: int | tuple[int, int] | None = None,
     out_of_bounds: Literal["raise", "nan"] = "raise",
     progress: bool = True,
@@ -686,7 +686,7 @@ def _open_dem(
     x: np.ndarray,
     y: np.ndarray,
     epsg_code: int,
-    dem_source: DEMSource = "cop30",
+    dem_source: DEMSource = "nisar_cop30",
 ) -> xr.DataArray:
     """Read/reproject a named metre-elevation DEM onto the GUNW phase grid.
 
@@ -818,17 +818,6 @@ def _open_dem(
         name=f"{dem_source}_elevation",
         attrs=result_attrs,
     )
-
-
-def _open_cop30_dem(
-    dem: str | Path | xr.DataArray,
-    *,
-    x: np.ndarray,
-    y: np.ndarray,
-    epsg_code: int,
-) -> xr.DataArray:
-    """Backward-compatible COP30-specific DEM opener."""
-    return _open_dem(dem, x=x, y=y, epsg_code=epsg_code, dem_source="cop30")
 
 
 def interpolate_radar_grid_to_dem(

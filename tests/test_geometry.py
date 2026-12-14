@@ -12,7 +12,6 @@ import xarray as xr
 
 from snowin.io._nisar_hdf5 import _read_radar_los
 from snowin.io.geometry import (
-    _open_cop30_dem,
     _open_dem,
     compute_local_incidence,
 )
@@ -49,6 +48,19 @@ def test_flat_dem_returns_known_incidence_angle():
     np.testing.assert_allclose(incidence, np.deg2rad(30.0), atol=1e-6)
     assert incidence.attrs["units"] == "rad"
     assert incidence.attrs["incidence_angle_reference"] == "local"
+
+
+def test_default_dem_source_is_nisar_cop30():
+    incidence = compute_local_incidence(
+        _dem(np.full((3, 3), 100.0)),
+        *_constant_los(np.deg2rad(30.0), (2, 3, 3)),
+        heights=np.array([0.0, 200.0]),
+        x_radar=np.array([0.0, 1.0, 2.0]),
+        y_radar=np.array([0.0, 1.0, 2.0]),
+        progress=False,
+    )
+    assert incidence.attrs["dem_source"] == "nisar_cop30"
+    assert incidence.attrs["dem_vertical_datum"] == "WGS84 ellipsoid"
 
 
 def test_sloped_dem_returns_known_incidence_angle():
@@ -191,6 +203,7 @@ def test_vertical_correction_is_explicit_and_additive():
         y_radar=np.array([0.0, 1.0, 2.0]),
         vertical_correction_m=correction,
         require_vertical_datum_match=True,
+        dem_source="cop30",
     )
     np.testing.assert_allclose(incidence, np.deg2rad(30.0), atol=1e-6)
     assert incidence.attrs["vertical_datum_status"] == (
@@ -211,6 +224,7 @@ def test_vertical_datum_match_can_be_required():
             x_radar=np.array([0.0, 1.0, 2.0]),
             y_radar=np.array([0.0, 1.0, 2.0]),
             require_vertical_datum_match=True,
+            dem_source="cop30",
         )
 
 
@@ -233,6 +247,7 @@ def test_vertical_correction_requires_metre_units():
             x_radar=np.array([0.0, 1.0, 2.0]),
             y_radar=np.array([0.0, 1.0, 2.0]),
             vertical_correction_m=correction,
+            dem_source="cop30",
         )
 
 
@@ -267,6 +282,7 @@ def test_vertical_correction_raster_is_reprojected(tmp_path):
         y_radar=np.array([0.0, 1.0, 2.0]),
         vertical_correction_m=correction_path,
         require_vertical_datum_match=True,
+        dem_source="cop30",
     )
     np.testing.assert_allclose(incidence, np.deg2rad(30.0), atol=1e-6)
     assert incidence.attrs["vertical_datum_status"] == (
@@ -301,7 +317,7 @@ def test_dem_without_crs_fails(tmp_path):
     dem = _dem(np.ones((3, 3)), attrs={"epsg_code": None})
     dem.attrs.pop("epsg_code")
     with pytest.raises(ValueError, match="declare epsg_code"):
-        _open_cop30_dem(dem, x=np.arange(3.0), y=np.arange(3.0), epsg_code=32613)
+        _open_dem(dem, x=np.arange(3.0), y=np.arange(3.0), epsg_code=32613)
 
 
 def test_non_overlapping_dem_fails():
@@ -311,7 +327,7 @@ def test_non_overlapping_dem_fails():
         y=np.array([1000.0, 1001.0, 1002.0]),
     )
     with pytest.raises(ValueError, match="does not overlap"):
-        _open_cop30_dem(dem, x=np.arange(3.0), y=np.arange(3.0), epsg_code=32613)
+        _open_dem(dem, x=np.arange(3.0), y=np.arange(3.0), epsg_code=32613)
 
 
 def test_aligned_nisar_dem_metadata_records_that_no_resampling_occurred():
@@ -449,11 +465,12 @@ def test_real_product_geometry_regression():
         manifest["target_grid"]["y_stop"],
         manifest["target_grid"]["height"],
     )
-    dem = _open_cop30_dem(
+    dem = _open_dem(
         dem_path,
         x=x,
         y=y,
         epsg_code=manifest["epsg_code"],
+        dem_source="cop30",
     )
     heights, x_radar, y_radar, los_x, los_y, los_z = _read_radar_los(gunw_path)
     incidence = compute_local_incidence(
@@ -465,6 +482,7 @@ def test_real_product_geometry_regression():
         x_radar,
         y_radar,
         epsg_code=manifest["epsg_code"],
+        dem_source="cop30",
     )
     values = incidence.values
     expected = manifest["expected_incidence_rad"]
