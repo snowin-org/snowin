@@ -27,7 +27,7 @@ the underlying dry-snow permittivity measurements are described by
 [Mätzler (1996)](https://doi.org/10.1109/36.485133) and the layered snowpack
 model by [Wiesmann and Mätzler (1999)](https://doi.org/10.1016/S0034-4257(99)00046-2).
 The rounded expression and kg m⁻³ form used here are printed as Eq. 2 by
-[Hoppinen et al. (2025)](https://tc.copernicus.org/articles/19/2895/2025/).
+[Hoppinen et al. (2024)](https://doi.org/10.5194/tc-18-575-2024).
 See also the [Mätzler option](#matzler-piecewise-permittivity-maetzler).
 
 ### Leinss approximation
@@ -70,7 +70,7 @@ snow requires a different dielectric treatment.
 
 The rounded cubic expression is `ε = 1 + 1.6ρ + 1.8ρ³`, with density `ρ` in
 g cm⁻³. It is the rounded form of the Mätzler/Wiesmann dry-snow relation
-reproduced in [Hoppinen et al. (2025), Eq. 2](https://tc.copernicus.org/articles/19/2895/2025/).
+reproduced in [Hoppinen et al. (2024), Eq. 2](https://doi.org/10.5194/tc-18-575-2024).
 This option name refers to the retrieval formulation; it does not mean that
 Guneriussen et al. introduced the density fit.
 

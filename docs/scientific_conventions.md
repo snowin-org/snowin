@@ -77,9 +77,14 @@ terrain-surface incidence is preferred; an ellipsoid-referenced angle is
 identified in the output metadata.
 
 `compute_guneriussen_dswe()` is a distinct density-dependent formulation and
-requires snow density in kg m-3. `compute_oveisgharan_dswe()` is a separate
-fitted model using `A(theta) = -0.6784*theta**2 + 0.2899*theta - 0.8473` and
-`dSWE = phase / (-2*k_i*A(theta))`, where `k_i = 2*pi/wavelength_m`.
+requires snow density in kg m-3. `compute_oveisgharan_dswe()` and
+`compute_oveisgharan_2026_dswe()` are fitted density-independent models using
+published quadratic `A(theta)` polynomials (`Oveisgharan et al., 2024` and
+`Oveisgharan et al., 2026, Eq. 1`) and `dSWE = phase / (-2*k_i*A(theta))`,
+where `k_i = 2*pi/wavelength_m`. Matching forward functions
+(`compute_leinss_phase()`, `compute_guneriussen_phase()`,
+`compute_oveisgharan_phase()`, and `compute_oveisgharan_2026_phase()`) evaluate
+the exact algebraic inverse (`dSWE -> phase`) in the canonical convention.
 Scientific sources and implementation notes are in
 [scientific sources](scientific_sources.md).
 
@@ -129,9 +134,10 @@ status remain in the returned xarray object. SnowIn does not choose stations,
 dates, or expected phase.
 
 The GUNW adapter may expose ionospheric and tropospheric phase layers with
-source metadata, but does not apply them. SnowIn 0.1 has no correction
-function. Callers who apply correction screens must handle their units, signs,
-and source-grid alignment explicitly.
+source metadata, but never applies them automatically. Callers who apply
+correction screens (via `apply_phase_corrections()` or custom xarray algebra)
+must declare explicit `'subtract'` or `'add'` operations, radian units, and
+DEM-based alignment for 3-D radar-grid screens.
 
 See the [phase sign audit](scientific_sources.md#phase-sign-audit) for source
 evidence and the [migration guide](phase_migration.md) for schema 0.1 inputs.

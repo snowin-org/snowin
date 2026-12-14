@@ -2,6 +2,19 @@
 
 ## 0.1.0 (unreleased)
 
+### Packaging, typing, and documentation
+
+- Export `DensityPermittivityModel` from `snowin.snow` and annotate scalar
+  `snow_density_kg_m3` inputs as PEP 484 `float` so downstream static type
+  checkers (`mypy`, `pyright`) accept float/int literals under `py.typed`.
+- Ship `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/*.md`, `scripts/wheel_smoke.py`,
+  and `notebooks/03_nisar_pytools_search_and_snowin.ipynb` in source
+  distributions (`MANIFEST.in`) so the test suite passes from an unpacked
+  `sdist`, and guard `release.yml` against non-tag PyPI workflow dispatches.
+- Fix the Hoppinen et al. (2024) DOI link (`10.5194/tc-18-575-2024`) in
+  `docs/scientific_sources.md` and update documentation for `oveisgharan_2026`,
+  forward phase models, and `apply_phase_corrections`.
+
 ### Phase referencing input checks
 
 - `extract_station_contributors` accepts expected phase only as an

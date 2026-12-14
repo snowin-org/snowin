@@ -2,7 +2,7 @@
 
 SnowIn supports Python 3.12 and newer. The package uses a `src/` layout.
 `pyproject.toml` lists runtime dependencies, optional features, development
-tools, and documentation tools.
+tools, and notebook tools.
 
 ## Install
 
@@ -10,7 +10,7 @@ Use pip 25.1 or newer for PEP 735 dependency groups:
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -e ".[nisar,geometry,dask]" --group dev --group docs --group notebooks
+python -m pip install -e ".[nisar,geometry,dask]" --group dev --group notebooks
 ```
 
 For the base scientific package, install `-e .`. Add only the feature extras
@@ -34,7 +34,6 @@ ruff check .
 ruff format --check .
 python -m build
 git diff --check
-mkdocs build --strict
 ```
 
 The standard test suite is synthetic, offline, and fast. Optional real-product
@@ -64,6 +63,5 @@ when their dependency is missing.
 
 GitHub Actions tests Python 3.12–3.14, checks the minimum supported NumPy and
 xarray versions on Python 3.12, runs Ruff, builds the package, and exercises a
-clean wheel install. The documentation workflow builds with strict MkDocs
-warnings. Package CI does not install the notebook environment or
+clean wheel install. Package CI does not install the notebook environment or
 use private data, credentials, or network access.

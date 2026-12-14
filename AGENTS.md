@@ -12,7 +12,7 @@ groups require pip 25.1 or newer:
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -e ".[nisar,geometry,dask]" --group dev --group docs
+python -m pip install -e ".[nisar,geometry,dask]" --group dev
 ```
 
 The normal tests must remain synthetic, fast, and offline. Real-product checks

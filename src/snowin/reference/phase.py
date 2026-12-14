@@ -77,10 +77,13 @@ def aggregate_offset(residual: np.ndarray, weight: np.ndarray, method: str) -> f
         return float(np.mean(residual, dtype=np.float64))
     if method == MEDIAN_OFFSET_METHOD:
         return float(np.median(residual.astype(np.float64)))
-    # Weighted mean: sum(w * r) / sum(w)
-    return float(
-        np.sum(weight * residual, dtype=np.float64) / np.sum(weight, dtype=np.float64)
-    )
+    if method == COHERENCE_WEIGHTED_METHOD:
+        # Weighted mean: sum(w * r) / sum(w)
+        return float(
+            np.sum(weight * residual, dtype=np.float64)
+            / np.sum(weight, dtype=np.float64)
+        )
+    raise ValueError(f"unsupported reference aggregation method: {method!r}")
 
 
 def offset_estimate(
@@ -377,3 +380,17 @@ def reference_phase(
         offset_rad=offset_rad,
     )
     return apply_reference_offset(pair, estimate)
+
+
+__all__ = [
+    "COHERENCE_WEIGHTED_METHOD",
+    "MANUAL_OFFSET_METHOD",
+    "MEAN_OFFSET_METHOD",
+    "MEDIAN_OFFSET_METHOD",
+    "REFERENCE_CONTRIBUTOR_DIM",
+    "REFERENCE_METHODS",
+    "SINGLE_STATION_METHOD",
+    "apply_reference_offset",
+    "estimate_reference_offset",
+    "reference_phase",
+]

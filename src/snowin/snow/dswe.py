@@ -13,7 +13,6 @@ it to model phase.
 from __future__ import annotations
 
 import math
-from numbers import Real
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -169,7 +168,7 @@ def _guneriussen_model(
     incidence_angle: xr.DataArray,
     wavelength_m: float,
     density: xr.DataArray,
-    snow_density_kg_m3: xr.DataArray | Real,
+    snow_density_kg_m3: xr.DataArray | float,
     permittivity_model: DensityPermittivityModel,
 ) -> _Model:
     # phase = -2 * kappa * (cos(theta) - sqrt(eps - sin^2(theta))) * snow_depth_change,
@@ -276,7 +275,7 @@ def compute_guneriussen_dswe(
     phase: xr.DataArray,
     incidence_angle: xr.DataArray,
     *,
-    snow_density_kg_m3: xr.DataArray | Real,
+    snow_density_kg_m3: xr.DataArray | float,
     wavelength_m: float,
     permittivity_model: DensityPermittivityModel = "guneriussen2001",
 ) -> xr.DataArray:
@@ -376,7 +375,7 @@ def compute_guneriussen_phase(
     dswe: xr.DataArray,
     incidence_angle: xr.DataArray,
     *,
-    snow_density_kg_m3: xr.DataArray | Real,
+    snow_density_kg_m3: xr.DataArray | float,
     wavelength_m: float,
     permittivity_model: DensityPermittivityModel = "guneriussen2001",
 ) -> xr.DataArray:
@@ -429,3 +428,16 @@ def compute_oveisgharan_2026_phase(
     )
     model = _oveisgharan_model(incidence_angle, wavelength_m, "oveisgharan_2026")
     return _apply_model(dswe, model, incidence_reference, wavelength_m, to="phase")
+
+
+__all__ = [
+    "DensityPermittivityModel",
+    "compute_guneriussen_dswe",
+    "compute_guneriussen_phase",
+    "compute_leinss_dswe",
+    "compute_leinss_phase",
+    "compute_oveisgharan_2026_dswe",
+    "compute_oveisgharan_2026_phase",
+    "compute_oveisgharan_dswe",
+    "compute_oveisgharan_phase",
+]
