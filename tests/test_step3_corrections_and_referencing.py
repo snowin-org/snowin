@@ -255,22 +255,25 @@ def test_extract_station_contributors_end_to_end_with_forward_phase_and_lonlat()
     true_offset = 0.8
     inc_rad = math.radians(35.0)
     lam = 0.2384
-    dswe_true = 0.05
-    expected_phi = float(
-        compute_leinss_phase(
-            xr.DataArray(
-                dswe_true,
-                attrs={
-                    "units": "m",
-                    "dswe_difference_definition": "secondary_minus_reference",
-                },
-            ),
-            xr.DataArray(
-                inc_rad, attrs={"units": "rad", "incidence_angle_reference": "local"}
-            ),
-            wavelength_m=lam,
-        ).item()
+    # Modeled phase at each station (s1 has 5 cm dSWE, s_out none); it carries
+    # its own units and sign convention, as extract_station_contributors requires
+    station_expected_phase = compute_leinss_phase(
+        xr.DataArray(
+            [0.05, 0.0],
+            dims=("station",),
+            attrs={
+                "units": "m",
+                "dswe_difference_definition": "secondary_minus_reference",
+            },
+        ),
+        xr.DataArray(
+            [inc_rad, inc_rad],
+            dims=("station",),
+            attrs={"units": "rad", "incidence_angle_reference": "local"},
+        ),
+        wavelength_m=lam,
     )
+    expected_phi = float(station_expected_phase[0])
     pair = xr.Dataset(
         {
             "phase": xr.DataArray(
@@ -303,10 +306,12 @@ def test_extract_station_contributors_end_to_end_with_forward_phase_and_lonlat()
     lon_out, lat_out = to_lonlat.transform(501000.0, 4301000.0)
 
     stations = [
-        {"station_id": "s1", "lon": lon1, "lat": lat1, "expected_phase": expected_phi},
-        {"station_id": "s_out", "lon": lon_out, "lat": lat_out, "expected_phase": 0.0},
+        {"station_id": "s1", "lon": lon1, "lat": lat1},
+        {"station_id": "s_out", "lon": lon_out, "lat": lat_out},
     ]
-    contrib = extract_station_contributors(pair, stations, window_size=3)
+    contrib = extract_station_contributors(
+        pair, stations, window_size=3, expected_phase=station_expected_phase
+    )
     assert contrib.exclusion_reason.values.tolist() == ["eligible", "outside_pair_grid"]
     assert int(contrib.window_valid_count.values[0]) == 9
 
@@ -414,3 +419,123 @@ def test_planar_and_elevation_ramp_estimation_and_lazy_application():
     np.testing.assert_allclose(
         deramped.phase_referenced.compute().values, 0.0, atol=1e-4
     )
+
+
+_PHASE_ATTRS = {
+    "units": "rad",
+    "phase_difference_definition": "reference_minus_secondary",
+}
+_GRID = {"y": [20.0, 10.0], "x": [100.0, 110.0, 120.0]}
+
+
+def _grid(values, attrs=None) -> xr.DataArray:
+    return xr.DataArray(
+        np.asarray(values, dtype=float),
+        dims=("y", "x"),
+        coords=_GRID,
+        attrs=attrs or {},
+    )
+
+
+def _snow_free(value: bool = True) -> xr.DataArray:
+    return xr.DataArray(np.full((2, 3), value), dims=("y", "x"), coords=_GRID)
+
+
+def test_snow_free_mask_references_the_requested_phase_variable():
+    # A pair holding only a corrected phase: no 'phase' variable at all
+    corrected = _grid(np.full((2, 3), 3.0), {**_PHASE_ATTRS, "source": "corrected"})
+    only_corrected = xr.Dataset({"phase_corrected": corrected}, attrs=_PHASE_ATTRS)
+    res = reference_to_snow_free_mask(
+        only_corrected, _snow_free(), phase_variable="phase_corrected"
+    )
+    np.testing.assert_allclose(res.phase_referenced.values, 0.0)
+    assert "phase" not in res
+
+    # With both variables, the unsupported path must still use the requested one
+    both = only_corrected.assign(phase=_grid(np.full((2, 3), 9.0), _PHASE_ATTRS))
+    res = reference_to_snow_free_mask(
+        both, _snow_free(False), phase_variable="phase_corrected"
+    )
+    assert res.attrs["phase_reference_status"] == (
+        "UNSUPPORTED_INSUFFICIENT_SNOW_FREE_PIXELS"
+    )
+    assert res.phase_referenced.attrs["source"] == "corrected"
+    np.testing.assert_allclose(res.phase.values, 9.0)
+
+
+def _station_pair(incidence_attrs) -> xr.Dataset:
+    return xr.Dataset(
+        {
+            "phase": _grid(np.full((2, 3), 1.0), _PHASE_ATTRS),
+            "incidence_angle": _grid(np.full((2, 3), 0.6), incidence_attrs),
+        },
+        attrs=_PHASE_ATTRS,
+    )
+
+
+def test_station_expected_phase_must_declare_its_sign_convention():
+    pair = _station_pair({"units": "rad", "incidence_angle_reference": "local"})
+    station = [{"x": 110.0, "y": 10.0}]
+    with pytest.raises(TypeError, match="station records cannot carry expected_phase"):
+        extract_station_contributors(
+            pair, [{"x": 110.0, "y": 10.0, "expected_phase": 0.5}]
+        )
+    with pytest.raises(TypeError, match=r"must be an xarray\.DataArray"):
+        extract_station_contributors(pair, station, expected_phase=[0.5])
+    with pytest.raises(ValueError, match="phase_difference_definition is missing"):
+        extract_station_contributors(
+            pair, station, expected_phase=xr.DataArray([0.5], attrs={"units": "rad"})
+        )
+    with pytest.raises(ValueError, match="must declare radians"):
+        extract_station_contributors(
+            pair,
+            station,
+            expected_phase=xr.DataArray([0.5], attrs={**_PHASE_ATTRS, "units": "deg"}),
+        )
+    declared = extract_station_contributors(
+        pair, station, expected_phase=xr.DataArray([0.5], attrs=_PHASE_ATTRS)
+    )
+    assert float(declared.expected_phase[0]) == pytest.approx(0.5)
+
+
+def test_station_incidence_reference_is_copied_not_guessed():
+    station = [{"x": 110.0, "y": 10.0}]
+    undeclared = extract_station_contributors(_station_pair({"units": "rad"}), station)
+    assert "incidence_angle_reference" not in undeclared.incidence_angle.attrs
+    declared = extract_station_contributors(
+        _station_pair({"units": "rad", "incidence_angle_reference": "ellipsoid"}),
+        station,
+    )
+    assert declared.incidence_angle.attrs["incidence_angle_reference"] == "ellipsoid"
+
+
+def test_reference_inputs_must_sit_on_the_phase_grid():
+    pair = xr.Dataset(
+        {"phase": _grid(np.ones((2, 3)), _PHASE_ATTRS)}, attrs=_PHASE_ATTRS
+    )
+    shifted = _grid(np.ones((2, 3))).assign_coords(y=[120.0, 110.0])
+    with pytest.raises(ValueError, match="y coordinates differ"):
+        reference_to_snow_free_mask(
+            pair, _snow_free(), method=COHERENCE_WEIGHTED_METHOD, weights=shifted
+        )
+    with pytest.raises(ValueError, match="y coordinates differ"):
+        estimate_reference_ramp(pair, terms=("constant",), weights=shifted)
+    with pytest.raises(ValueError, match="match the phase grid size"):
+        estimate_reference_ramp(
+            pair, terms=("constant",), weights=_grid(np.ones((2, 3))).isel(y=[0])
+        )
+    # Coordinate-free inputs of the right size are still accepted
+    coordless = xr.DataArray(np.ones((2, 3)), dims=("y", "x"))
+    est = estimate_reference_ramp(pair, terms=("constant",), weights=coordless)
+    assert est.attrs["ramp_status"] == "SUPPORTED"
+
+
+def test_reference_masks_must_be_boolean():
+    pair = _station_pair({"units": "rad", "incidence_angle_reference": "local"})
+    nan_mask = _grid(np.full((2, 3), np.nan))
+    with pytest.raises(TypeError, match="mask must contain boolean values"):
+        estimate_reference_ramp(pair, terms=("constant",), mask=nan_mask)
+    with pytest.raises(TypeError, match="support_mask must contain boolean values"):
+        extract_station_contributors(
+            pair, [{"x": 110.0, "y": 10.0}], support_mask=nan_mask
+        )
