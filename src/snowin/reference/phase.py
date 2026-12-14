@@ -10,8 +10,13 @@ import xarray as xr
 from .._phase_contract import PHASE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from .._validation import preserve_close_callback, validate_finite_scalar
+from ._validate_reference import (
+    ANGLE_UNITS,
+    REFERENCE_CONTRIBUTOR_DIM,
+    contributor_inputs,
+    require_pair,
+)
 
-REFERENCE_CONTRIBUTOR_DIM = "reference_contributor"
 MANUAL_OFFSET_METHOD = "manual_offset"
 SINGLE_STATION_METHOD = "single_station_offset"
 MEAN_OFFSET_METHOD = "mean_additive_offset"
@@ -25,12 +30,28 @@ REFERENCE_METHODS = {
     COHERENCE_WEIGHTED_METHOD,
 }
 
+# Contributor methods: (formula recorded in metadata, role of the weights)
+_CONTRIBUTOR_METHODS = {
+    SINGLE_STATION_METHOD: (
+        "observed_phase - expected_phase for the one eligible contributor",
+        "support_only_not_aggregation",
+    ),
+    MEAN_OFFSET_METHOD: (
+        "mean(observed_phase - expected_phase) over eligible contributors",
+        "not_used_unweighted_mean",
+    ),
+    MEDIAN_OFFSET_METHOD: (
+        "median(observed_phase - expected_phase) over eligible contributors",
+        "not_used_robust_median",
+    ),
+    COHERENCE_WEIGHTED_METHOD: (
+        "sum(weight * (observed_phase - expected_phase)) / "
+        "sum(weight) over eligible contributors",
+        "calibration_weight",
+    ),
+}
 
-def _reference_vector(name: str, value: xr.DataArray) -> xr.DataArray:
-    if not isinstance(value, xr.DataArray) or value.ndim != 1:
-        raise TypeError(f"{name} must be a one-dimensional xarray.DataArray")
-    dimension = value.dims[0]
-    return value.rename({dimension: REFERENCE_CONTRIBUTOR_DIM})
+_f32 = SCIENCE_FLOAT_DTYPE.type
 
 
 def _scalar_value(value: xr.DataArray) -> float:
@@ -40,55 +61,70 @@ def _scalar_value(value: xr.DataArray) -> float:
     return float(np.asarray(data).item())
 
 
-def _reference_inputs(
-    observed_phase: xr.DataArray | None,
-    expected_phase: xr.DataArray | None,
-    weights: xr.DataArray | None,
-    contributor_id: xr.DataArray | None,
-) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray, xr.DataArray]:
-    if observed_phase is None or expected_phase is None or weights is None:
-        raise TypeError(
-            "observed_phase, expected_phase, and weights are required for "
-            "contributor-based reference methods"
-        )
-    observed = _reference_vector("observed_phase", observed_phase)
-    expected = _reference_vector("expected_phase", expected_phase)
-    weight = _reference_vector("weights", weights)
-    if not (
-        observed.sizes == expected.sizes == weight.sizes
-        and observed.sizes[REFERENCE_CONTRIBUTOR_DIM] > 0
-    ):
-        raise ValueError(
-            "observed_phase, expected_phase, and weights must have identical "
-            "non-empty lengths"
-        )
-    if observed.attrs.get("units") not in {"rad", "radian", "radians"}:
-        raise ValueError("observed_phase must declare radians in its units metadata")
-    if expected.attrs.get("units") not in {"rad", "radian", "radians"}:
-        raise ValueError("expected_phase must declare radians in its units metadata")
-    require_canonical_phase(observed.attrs, "observed_phase")
-    require_canonical_phase(expected.attrs, "expected_phase")
-    observed = as_science_float(observed)
-    expected = as_science_float(expected)
-    weight = as_science_float(weight)
-    if contributor_id is None:
-        identifiers = xr.DataArray(
-            [str(index) for index in range(observed.sizes[REFERENCE_CONTRIBUTOR_DIM])],
-            dims=(REFERENCE_CONTRIBUTOR_DIM,),
-            coords={
-                REFERENCE_CONTRIBUTOR_DIM: observed.coords.get(
-                    REFERENCE_CONTRIBUTOR_DIM,
-                    np.arange(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
-                )
-            },
-            name="reference_contributor_id",
-        )
-    else:
-        identifiers = _reference_vector("contributor_id", contributor_id)
-        if identifiers.sizes != observed.sizes:
-            raise ValueError("contributor_id must match reference contributor length")
-        identifiers = identifiers.astype(str).rename("reference_contributor_id")
-    return observed, expected, weight, identifiers
+def _values(value: xr.DataArray) -> np.ndarray:
+    """Materialize a (small) DataArray as NumPy, computing Dask if needed."""
+    return np.asarray(value.values)
+
+
+def aggregate_offset(residual: np.ndarray, weight: np.ndarray, method: str) -> float:
+    """Combine eligible residuals (observed - expected) into one offset [rad].
+
+    ``residual`` and ``weight`` hold only the eligible samples. Sums use Float64.
+    """
+    if method == SINGLE_STATION_METHOD:
+        return float(np.sum(residual, dtype=np.float64))
+    if method == MEAN_OFFSET_METHOD:
+        return float(np.mean(residual, dtype=np.float64))
+    if method == MEDIAN_OFFSET_METHOD:
+        return float(np.median(residual.astype(np.float64)))
+    # Weighted mean: sum(w * r) / sum(w)
+    return float(
+        np.sum(weight * residual, dtype=np.float64) / np.sum(weight, dtype=np.float64)
+    )
+
+
+def offset_estimate(
+    *,
+    method: str,
+    offset: float,
+    total_weight: float,
+    eligible_count: int,
+    contributor_count: int,
+    status: str,
+    formula: str | None = None,
+    weight_role: str | None = None,
+    contributor_vars: dict[str, xr.DataArray] | None = None,
+    coords: dict[str, object] | None = None,
+) -> xr.Dataset:
+    """Build the reference-estimate Dataset that apply_reference_offset reads."""
+    attrs: dict[str, object] = {
+        "reference_method": method,
+        "reference_offset_units": "rad",
+        "phase_difference_definition": PHASE_DEFINITION,
+        "reference_status": status,
+    }
+    if formula is not None:
+        attrs["reference_formula"] = formula
+        attrs["reference_weight_role"] = weight_role
+    attrs["reference_contributor_count"] = contributor_count
+    attrs["reference_eligible_count"] = eligible_count
+
+    result = xr.Dataset(
+        {
+            **(contributor_vars or {}),
+            "reference_offset_rad": xr.DataArray(
+                _f32(offset),
+                attrs={"units": "rad", "phase_difference_definition": PHASE_DEFINITION},
+            ),
+            "reference_total_weight": xr.DataArray(
+                _f32(total_weight), attrs={"units": "1"}
+            ),
+            "reference_eligible_count": xr.DataArray(eligible_count),
+        },
+        coords=coords,
+        attrs=attrs,
+    )
+    return result
 
 
 def estimate_reference_offset(
@@ -135,190 +171,95 @@ def estimate_reference_offset(
             validated_offset = validate_finite_scalar("offset_rad", offset_rad)
         except (TypeError, ValueError) as exc:
             raise ValueError("manual_offset requires a finite offset_rad") from exc
-        result = xr.Dataset(
-            {
-                "reference_offset_rad": xr.DataArray(
-                    SCIENCE_FLOAT_DTYPE.type(validated_offset)
-                ),
-                "reference_total_weight": xr.DataArray(
-                    SCIENCE_FLOAT_DTYPE.type(np.nan)
-                ),
-                "reference_eligible_count": xr.DataArray(0),
-            },
-            attrs={
-                "reference_method": method,
-                "reference_offset_units": "rad",
-                "phase_difference_definition": PHASE_DEFINITION,
-                "reference_status": "SUPPORTED_MANUAL",
-                "reference_formula": "caller-supplied reference_offset_rad",
-                "reference_weight_role": "not_used_manual",
-                "reference_contributor_count": 0,
-                "reference_eligible_count": 0,
-            },
+        return offset_estimate(
+            method=method,
+            offset=validated_offset,
+            total_weight=np.nan,
+            eligible_count=0,
+            contributor_count=0,
+            status="SUPPORTED_MANUAL",
+            formula="caller-supplied reference_offset_rad",
+            weight_role="not_used_manual",
         )
-        result["reference_offset_rad"].attrs.update(
-            units="rad", phase_difference_definition=PHASE_DEFINITION
-        )
-        result["reference_total_weight"].attrs["units"] = "1"
-        return result
 
-    observed, expected, weight, identifiers = _reference_inputs(
-        observed_phase, expected_phase, weights, contributor_id
+    observed, expected, weight, identifiers, caller_reasons = contributor_inputs(
+        observed_phase, expected_phase, weights, contributor_id, exclusion_reason
     )
-    if exclusion_reason is not None:
-        caller_reasons = _reference_vector("exclusion_reason", exclusion_reason)
-        if caller_reasons.sizes != observed.sizes:
-            raise ValueError("exclusion_reason must match reference contributor length")
-        caller_reasons = caller_reasons.astype(str)
-    else:
-        caller_reasons = xr.DataArray(
-            np.full(
-                observed.sizes[REFERENCE_CONTRIBUTOR_DIM],
-                "eligible",
-                dtype="U8",
-            ),
-            dims=(REFERENCE_CONTRIBUTOR_DIM,),
-            coords={
-                REFERENCE_CONTRIBUTOR_DIM: observed.coords.get(
-                    REFERENCE_CONTRIBUTOR_DIM,
-                    np.arange(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
-                )
-            },
-        )
-    caller_reasons = caller_reasons.rename("reference_caller_exclusion_reason")
 
-    input_reasons = xr.where(
-        ~np.isfinite(observed),
-        "observed_phase_nonfinite",
-        xr.where(
-            ~np.isfinite(expected),
-            "expected_phase_nonfinite",
-            xr.where(
-                ~np.isfinite(weight),
-                "weight_nonfinite",
-                xr.where(weight <= 0, "weight_nonpositive", "eligible"),
-            ),
-        ),
-    )
+    # First failing check names the exclusion; a caller exclusion takes precedence
+    input_reasons = xr.full_like(observed, "eligible", dtype="U8")
+    for failed, reason in reversed(
+        [
+            (~np.isfinite(observed), "observed_phase_nonfinite"),
+            (~np.isfinite(expected), "expected_phase_nonfinite"),
+            (~np.isfinite(weight), "weight_nonfinite"),
+            (weight <= 0, "weight_nonpositive"),
+        ]
+    ):
+        input_reasons = xr.where(failed, reason, input_reasons)
     reasons = xr.where(
         caller_reasons != "eligible", caller_reasons, input_reasons
     ).rename("reference_exclusion_reason")
+    eligible = (reasons == "eligible").rename("reference_eligible")
 
-    eligible = (
-        np.isfinite(observed)
-        & np.isfinite(expected)
-        & np.isfinite(weight)
-        & (weight > 0)
-        & (caller_reasons == "eligible")
-    ).rename("reference_eligible")
     residual = (observed - expected).rename("reference_residual")
     contribution = (
         (weight * residual).where(eligible).rename("reference_weighted_contribution")
     )
-    total_weight = weight.where(eligible).sum(
-        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=np.float64
-    )
-    numerator = contribution.sum(
-        dim=REFERENCE_CONTRIBUTOR_DIM, skipna=True, dtype=np.float64
-    )
-    eligible_count = eligible.sum(dim=REFERENCE_CONTRIBUTOR_DIM)
-    total_weight_value = _scalar_value(total_weight)
-    eligible_count_value = int(_scalar_value(eligible_count))
-    if method == SINGLE_STATION_METHOD and eligible_count_value > 1:
+
+    # Aggregate the eligible samples in NumPy (contributor vectors are small)
+    eligible_mask = _values(eligible)
+    eligible_residual = _values(residual)[eligible_mask]
+    eligible_weight = _values(weight)[eligible_mask]
+    eligible_count = int(eligible_mask.sum())
+    total_weight = float(np.sum(eligible_weight, dtype=np.float64))
+    if method == SINGLE_STATION_METHOD and eligible_count > 1:
         offset = float("nan")
         status = "UNSUPPORTED_SINGLE_STATION_REQUIRES_ONE_ELIGIBLE_CONTRIBUTOR"
-    elif eligible_count_value:
-        if method == SINGLE_STATION_METHOD:
-            offset = _scalar_value(
-                residual.where(eligible).sum(
-                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=np.float64
-                )
-            )
-        elif method == MEAN_OFFSET_METHOD:
-            offset = _scalar_value(
-                residual.where(eligible).mean(
-                    dim=REFERENCE_CONTRIBUTOR_DIM, dtype=np.float64
-                )
-            )
-        elif method == MEDIAN_OFFSET_METHOD:
-            # Materialize the validated 1-D eligible residual vector to NumPy
-            # before computing nanmedian; Dask raises NotImplementedError for
-            # multi-chunk nanmedian even though a scalar reduction is eager.
-            eligible_residual_data = residual.where(eligible).data
-            if hasattr(eligible_residual_data, "compute"):
-                eligible_residual_data = eligible_residual_data.compute()
-            offset = float(
-                np.nanmedian(np.asarray(eligible_residual_data, dtype=np.float64))
-            )
-        elif total_weight_value > 0:
-            offset = _scalar_value(numerator / total_weight)
-        else:  # pragma: no cover - positive eligibility implies positive weight
-            offset = float("nan")
+    elif eligible_count:
+        offset = aggregate_offset(eligible_residual, eligible_weight, method)
         status = "SUPPORTED"
     else:
         offset = float("nan")
         status = "UNSUPPORTED_NO_ELIGIBLE_CONTRIBUTORS"
 
-    weight_role = {
-        SINGLE_STATION_METHOD: "support_only_not_aggregation",
-        MEAN_OFFSET_METHOD: "not_used_unweighted_mean",
-        MEDIAN_OFFSET_METHOD: "not_used_robust_median",
-        COHERENCE_WEIGHTED_METHOD: "calibration_weight",
-    }[method]
-    formula = {
-        SINGLE_STATION_METHOD: "observed_phase - expected_phase for the one eligible contributor",
-        MEAN_OFFSET_METHOD: "mean(observed_phase - expected_phase) over eligible contributors",
-        MEDIAN_OFFSET_METHOD: "median(observed_phase - expected_phase) over eligible contributors",
-        COHERENCE_WEIGHTED_METHOD: (
-            "sum(weight * (observed_phase - expected_phase)) / "
-            "sum(weight) over eligible contributors"
-        ),
-    }[method]
-
-    coordinate = observed.coords.get(
-        REFERENCE_CONTRIBUTOR_DIM,
-        np.arange(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
-    )
-    result = xr.Dataset(
-        {
-            "reference_contributor_id": identifiers,
-            "reference_observed_phase": observed.rename("reference_observed_phase"),
-            "reference_expected_phase": expected.rename("reference_expected_phase"),
-            "reference_weight": weight.rename("reference_weight"),
-            "reference_residual": residual,
-            "reference_weighted_contribution": contribution,
-            "reference_eligible": eligible,
-            "reference_exclusion_reason": reasons,
-            "reference_caller_exclusion_reason": caller_reasons,
-            "reference_offset_rad": xr.DataArray(SCIENCE_FLOAT_DTYPE.type(offset)),
-            "reference_total_weight": xr.DataArray(
-                SCIENCE_FLOAT_DTYPE.type(total_weight_value)
-            ),
-            "reference_eligible_count": xr.DataArray(eligible_count_value),
-        },
-        coords={REFERENCE_CONTRIBUTOR_DIM: coordinate},
-        attrs={
-            "reference_method": method,
-            "reference_offset_units": "rad",
-            "phase_difference_definition": PHASE_DEFINITION,
-            "reference_status": status,
-            "reference_formula": formula,
-            "reference_weight_role": weight_role,
-            "reference_contributor_count": int(
-                observed.sizes[REFERENCE_CONTRIBUTOR_DIM]
-            ),
-            "reference_eligible_count": eligible_count_value,
+    formula, weight_role = _CONTRIBUTOR_METHODS[method]
+    contributor_vars = {
+        "reference_contributor_id": identifiers,
+        "reference_observed_phase": observed.rename("reference_observed_phase"),
+        "reference_expected_phase": expected.rename("reference_expected_phase"),
+        "reference_weight": weight.rename("reference_weight"),
+        "reference_residual": residual,
+        "reference_weighted_contribution": contribution,
+        "reference_eligible": eligible,
+        "reference_exclusion_reason": reasons,
+        "reference_caller_exclusion_reason": caller_reasons,
+    }
+    result = offset_estimate(
+        method=method,
+        offset=offset,
+        total_weight=total_weight,
+        eligible_count=eligible_count,
+        contributor_count=int(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
+        status=status,
+        formula=formula,
+        weight_role=weight_role,
+        contributor_vars=contributor_vars,
+        coords={
+            REFERENCE_CONTRIBUTOR_DIM: observed.coords.get(
+                REFERENCE_CONTRIBUTOR_DIM,
+                np.arange(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
+            )
         },
     )
-    result["reference_observed_phase"].attrs["units"] = "rad"
-    result["reference_expected_phase"].attrs["units"] = "rad"
-    result["reference_residual"].attrs["units"] = "rad"
-    result["reference_weighted_contribution"].attrs["units"] = "rad"
+    for name in (
+        "reference_observed_phase",
+        "reference_expected_phase",
+        "reference_residual",
+        "reference_weighted_contribution",
+    ):
+        result[name].attrs["units"] = "rad"
     result["reference_weight"].attrs["units"] = "1"
-    result["reference_offset_rad"].attrs.update(
-        units="rad", phase_difference_definition=PHASE_DEFINITION
-    )
-    result["reference_total_weight"].attrs["units"] = "1"
     return result
 
 
@@ -331,53 +272,42 @@ def apply_reference_offset(
     The phase, contributors, and offset must use reference-minus-secondary.
     Subtraction preserves dSWE = SWE_secondary - SWE_reference.
     """
-    if not isinstance(pair, xr.Dataset) or "phase" not in pair:
-        raise TypeError("pair must be an xarray.Dataset containing 'phase'")
-    phase = pair["phase"]
-    if phase.attrs.get("units") not in {"rad", "radian", "radians"}:
+    phase = require_pair(pair)
+    if phase.attrs.get("units") not in ANGLE_UNITS:
         raise ValueError("pair phase must declare radians in its units metadata")
     require_canonical_phase(pair.attrs, "pair")
     require_canonical_phase(phase.attrs, "pair phase")
     if not isinstance(estimate, xr.Dataset):
         raise TypeError("estimate must be an xarray.Dataset")
-    required = {
-        "reference_offset_rad",
-        "reference_eligible_count",
-    }
-    missing = required.difference(estimate.variables)
+    missing = {"reference_offset_rad", "reference_eligible_count"}.difference(
+        estimate.variables
+    )
     if missing:
         raise ValueError(f"reference estimate is missing {sorted(missing)}")
-
     require_canonical_phase(estimate.attrs, "reference estimate")
     require_canonical_phase(estimate["reference_offset_rad"].attrs, "reference offset")
-    if estimate["reference_offset_rad"].attrs.get("units") not in {
-        "rad",
-        "radian",
-        "radians",
-    }:
+    if estimate["reference_offset_rad"].attrs.get("units") not in ANGLE_UNITS:
         raise ValueError("reference offset must declare radians")
+
     phase = as_science_float(phase)
     offset = _scalar_value(as_science_float(estimate["reference_offset_rad"]))
     eligible_count = int(_scalar_value(estimate["reference_eligible_count"]))
+    method = estimate.attrs.get("reference_method", "unknown")
+    status = estimate.attrs.get("reference_status", "UNKNOWN")
     supported = np.isfinite(offset) and (
-        eligible_count > 0
-        or estimate.attrs.get("reference_status") == "SUPPORTED_MANUAL"
+        eligible_count > 0 or status == "SUPPORTED_MANUAL"
     )
-    if supported:
-        referenced = (phase - SCIENCE_FLOAT_DTYPE.type(offset)).rename(
-            "phase_referenced"
-        )
-    else:
-        referenced = xr.full_like(phase, np.nan).rename("phase_referenced")
-    referenced.attrs = dict(phase.attrs)
-    referenced.attrs.update(
-        {
-            "units": "rad",
-            "phase_reference_method": estimate.attrs.get("reference_method", "unknown"),
-            "reference_offset_rad": offset,
-            "reference_status": estimate.attrs.get("reference_status", "UNKNOWN"),
-        }
-    )
+    referenced = (
+        phase - _f32(offset) if supported else xr.full_like(phase, np.nan)
+    ).rename("phase_referenced")
+    referenced.attrs = {
+        **phase.attrs,
+        "units": "rad",
+        "phase_reference_method": method,
+        "reference_offset_rad": offset,
+        "reference_status": status,
+    }
+
     result = pair.copy(deep=False)
     for name, variable in result.data_vars.items():
         if name != "spatial_ref" and variable.dtype.kind == "f":
@@ -391,28 +321,25 @@ def apply_reference_offset(
             "meaning": "reference offset is supported for this pair",
         },
     )
-    result.attrs = dict(pair.attrs)
-    result.attrs.update(
-        {
-            "phase_reference_method": estimate.attrs.get("reference_method", "unknown"),
-            "phase_reference_status": estimate.attrs.get("reference_status", "UNKNOWN"),
-            "phase_reference_offset_rad": offset,
-            "phase_reference_offset_units": "rad",
-            "phase_reference_eligible_count": eligible_count,
-            "phase_reference_contributor_count": estimate.attrs.get(
-                "reference_contributor_count", 0
-            ),
-            "phase_reference_estimate_details": json.dumps(
-                {
-                    "method": estimate.attrs.get("reference_method", "unknown"),
-                    "status": estimate.attrs.get("reference_status", "UNKNOWN"),
-                    "offset_rad": offset,
-                    "eligible_count": eligible_count,
-                },
-                sort_keys=True,
-            ),
-        }
-    )
+    details = {
+        "method": method,
+        "status": status,
+        "offset_rad": offset,
+        "eligible_count": eligible_count,
+    }
+    result.attrs = {
+        **pair.attrs,
+        "phase_reference_method": method,
+        "phase_reference_status": status,
+        "phase_reference_offset_rad": offset,
+        "phase_reference_offset_units": "rad",
+        "phase_reference_eligible_count": eligible_count,
+        "phase_reference_contributor_count": estimate.attrs.get(
+            "reference_contributor_count", 0
+        ),
+        "phase_reference_estimate_details": json.dumps(details, sort_keys=True),
+    }
+    # Carry the estimate's audit variables onto the pair
     for name, variable in estimate.data_vars.items():
         if name.startswith("reference_"):
             result[name] = (
