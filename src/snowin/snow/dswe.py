@@ -41,6 +41,15 @@ OVEISGHARAN_2026_A_THETA_COEFFICIENTS = (-0.3385, 0.0486, -0.8647)
 
 DensityPermittivityModel = Literal["guneriussen2001", "webb2021", "maetzler"]
 
+# Published Oveisgharan versions: method name -> (A(theta) coefficients, reference)
+_OVEISGHARAN_VERSIONS = {
+    "oveisgharan": (OVEISGHARAN_A_THETA_COEFFICIENTS, "Oveisgharan et al. (2024)"),
+    "oveisgharan_2026": (
+        OVEISGHARAN_2026_A_THETA_COEFFICIENTS,
+        "Oveisgharan et al. (2026), Eq. 1",
+    ),
+}
+
 # Typed scalars keep Float32 results for 0-D arrays on NumPy 1.x.
 _f32 = SCIENCE_FLOAT_DTYPE.type
 
@@ -74,11 +83,6 @@ class _Model(NamedTuple):
     attrs: dict[str, object]
 
 
-# ---------------------------------------------------------------------------
-# Models: each returns its phase-per-dSWE factor [rad per m water equivalent]
-# ---------------------------------------------------------------------------
-
-
 def _leinss_model(
     incidence_angle: xr.DataArray, wavelength_m: float, alpha: float
 ) -> _Model:
@@ -101,14 +105,10 @@ def _leinss_model(
 
 
 def _oveisgharan_model(
-    incidence_angle: xr.DataArray,
-    wavelength_m: float,
-    *,
-    coefficients: tuple[float, float, float],
-    method: str,
-    scientific_reference: str,
+    incidence_angle: xr.DataArray, wavelength_m: float, method: str
 ) -> _Model:
     # phase = -2 * kappa * A(theta) * dSWE, with A(theta) a fitted quadratic
+    coefficients, scientific_reference = _OVEISGHARAN_VERSIONS[method]
     c2, c1, c0 = map(_f32, coefficients)
     a_theta = c2 * incidence_angle ** _f32(2) + c1 * incidence_angle + c0
     kappa = _f32(2.0 * math.pi / wavelength_m)
@@ -214,70 +214,36 @@ def _guneriussen_model(
     )
 
 
-# ---------------------------------------------------------------------------
-# Shared retrieval (phase -> dSWE) and forward model (dSWE -> phase)
-# ---------------------------------------------------------------------------
-
-
-def _labelled_output(
+def _apply_model(
     values: xr.DataArray,
-    source: xr.DataArray,
     model: _Model,
-    *,
-    quantity: Literal["phase", "dswe"],
     incidence_reference: str,
     wavelength_m: float,
+    *,
+    to: Literal["phase", "dswe"],
 ) -> xr.DataArray:
-    """Name and cast the output and record the model provenance in its attrs."""
-    result = as_science_float(values).rename(quantity)
-    attrs = dict(source.attrs)
-    attrs.update(_OUTPUT_ATTRS[quantity])
+    """Convert phase to dSWE (divide by the factor) or dSWE to phase (multiply)."""
+    if to == "dswe":
+        output, equation = values / model.phase_per_dswe, model.dswe_equation
+    else:
+        output, equation = values * model.phase_per_dswe, model.phase_equation
+    result = as_science_float(output).rename(to)
+    # Keep the input's attrs, then record the output quantity and model provenance
+    attrs = dict(values.attrs)
+    attrs.update(_OUTPUT_ATTRS[to])
     attrs.update(
         {
             "incidence_angle_reference": incidence_reference,
             "wavelength_m": wavelength_m,
             "wavelength_source": "explicit wavelength_m",
             "retrieval_method": model.method,
-            "equation": (
-                model.dswe_equation if quantity == "dswe" else model.phase_equation
-            ),
+            "equation": equation,
             "scientific_reference": model.scientific_reference,
         }
     )
     attrs.update(model.attrs)
     result.attrs = attrs
     return result
-
-
-def _phase_to_dswe(
-    phase: xr.DataArray, model: _Model, incidence_reference: str, wavelength_m: float
-) -> xr.DataArray:
-    return _labelled_output(
-        phase / model.phase_per_dswe,
-        phase,
-        model,
-        quantity="dswe",
-        incidence_reference=incidence_reference,
-        wavelength_m=wavelength_m,
-    )
-
-
-def _dswe_to_phase(
-    dswe: xr.DataArray, model: _Model, incidence_reference: str, wavelength_m: float
-) -> xr.DataArray:
-    return _labelled_output(
-        dswe * model.phase_per_dswe,
-        dswe,
-        model,
-        quantity="phase",
-        incidence_reference=incidence_reference,
-        wavelength_m=wavelength_m,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Public API: phase -> dSWE
-# ---------------------------------------------------------------------------
 
 
 def compute_leinss_dswe(
@@ -303,7 +269,7 @@ def compute_leinss_dswe(
     )
     alpha = validate_positive_scalar("alpha", alpha)
     model = _leinss_model(incidence_angle, wavelength_m, alpha)
-    return _phase_to_dswe(phase, model, incidence_reference, wavelength_m)
+    return _apply_model(phase, model, incidence_reference, wavelength_m, to="dswe")
 
 
 def compute_guneriussen_dswe(
@@ -336,7 +302,7 @@ def compute_guneriussen_dswe(
     model = _guneriussen_model(
         incidence_angle, wavelength_m, density, snow_density_kg_m3, permittivity_model
     )
-    return _phase_to_dswe(phase, model, incidence_reference, wavelength_m)
+    return _apply_model(phase, model, incidence_reference, wavelength_m, to="dswe")
 
 
 def compute_oveisgharan_dswe(
@@ -358,14 +324,8 @@ def compute_oveisgharan_dswe(
     phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
-    model = _oveisgharan_model(
-        incidence_angle,
-        wavelength_m,
-        coefficients=OVEISGHARAN_A_THETA_COEFFICIENTS,
-        method="oveisgharan",
-        scientific_reference="Oveisgharan et al. (2024)",
-    )
-    return _phase_to_dswe(phase, model, incidence_reference, wavelength_m)
+    model = _oveisgharan_model(incidence_angle, wavelength_m, "oveisgharan")
+    return _apply_model(phase, model, incidence_reference, wavelength_m, to="dswe")
 
 
 def compute_oveisgharan_2026_dswe(
@@ -388,19 +348,8 @@ def compute_oveisgharan_2026_dswe(
     phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
-    model = _oveisgharan_model(
-        incidence_angle,
-        wavelength_m,
-        coefficients=OVEISGHARAN_2026_A_THETA_COEFFICIENTS,
-        method="oveisgharan_2026",
-        scientific_reference="Oveisgharan et al. (2026), Eq. 1",
-    )
-    return _phase_to_dswe(phase, model, incidence_reference, wavelength_m)
-
-
-# ---------------------------------------------------------------------------
-# Public API: dSWE -> expected dry-snow phase (exact inverses of the above)
-# ---------------------------------------------------------------------------
+    model = _oveisgharan_model(incidence_angle, wavelength_m, "oveisgharan_2026")
+    return _apply_model(phase, model, incidence_reference, wavelength_m, to="dswe")
 
 
 def compute_leinss_phase(
@@ -420,7 +369,7 @@ def compute_leinss_phase(
     )
     alpha = validate_positive_scalar("alpha", alpha)
     model = _leinss_model(incidence_angle, wavelength_m, alpha)
-    return _dswe_to_phase(dswe, model, incidence_reference, wavelength_m)
+    return _apply_model(dswe, model, incidence_reference, wavelength_m, to="phase")
 
 
 def compute_guneriussen_phase(
@@ -443,7 +392,7 @@ def compute_guneriussen_phase(
     model = _guneriussen_model(
         incidence_angle, wavelength_m, density, snow_density_kg_m3, permittivity_model
     )
-    return _dswe_to_phase(dswe, model, incidence_reference, wavelength_m)
+    return _apply_model(dswe, model, incidence_reference, wavelength_m, to="phase")
 
 
 def compute_oveisgharan_phase(
@@ -460,14 +409,8 @@ def compute_oveisgharan_phase(
     dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
-    model = _oveisgharan_model(
-        incidence_angle,
-        wavelength_m,
-        coefficients=OVEISGHARAN_A_THETA_COEFFICIENTS,
-        method="oveisgharan",
-        scientific_reference="Oveisgharan et al. (2024)",
-    )
-    return _dswe_to_phase(dswe, model, incidence_reference, wavelength_m)
+    model = _oveisgharan_model(incidence_angle, wavelength_m, "oveisgharan")
+    return _apply_model(dswe, model, incidence_reference, wavelength_m, to="phase")
 
 
 def compute_oveisgharan_2026_phase(
@@ -484,11 +427,5 @@ def compute_oveisgharan_2026_phase(
     dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
-    model = _oveisgharan_model(
-        incidence_angle,
-        wavelength_m,
-        coefficients=OVEISGHARAN_2026_A_THETA_COEFFICIENTS,
-        method="oveisgharan_2026",
-        scientific_reference="Oveisgharan et al. (2026), Eq. 1",
-    )
-    return _dswe_to_phase(dswe, model, incidence_reference, wavelength_m)
+    model = _oveisgharan_model(incidence_angle, wavelength_m, "oveisgharan_2026")
+    return _apply_model(dswe, model, incidence_reference, wavelength_m, to="phase")
