@@ -19,13 +19,10 @@ from typing import Literal, NamedTuple
 import numpy as np
 import xarray as xr
 
-from .._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION, require_canonical_phase
+from .._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
-from .._validation import (
-    validate_matching_spatial_ref,
-    validate_positive_scalar,
-    validate_value_range,
-)
+from .._validation import validate_positive_scalar
+from ._validate_dswe import validate_density, validate_inputs
 
 LEINSS_SNOW_PATH_CONSTANT = 1.59
 """Empirical dry-snow path constant in the Leinss approximation."""
@@ -43,11 +40,6 @@ OVEISGHARAN_2026_A_THETA_COEFFICIENTS = (-0.3385, 0.0486, -0.8647)
 """Published Oveisgharan et al. (2026), Eq. 1 polynomial coefficients, highest order first."""
 
 DensityPermittivityModel = Literal["guneriussen2001", "webb2021", "maetzler"]
-
-_VALID_ANGLE_UNITS = {"rad", "radian", "radians"}
-_VALID_DSWE_UNITS = {"m", "meter", "meters", "metre", "metres"}
-_VALID_INCIDENCE_REFERENCES = {"ellipsoid", "local"}
-_VALID_DENSITY_UNITS = {"kg m-3", "kg/m3", "kg/m^3", "kg m^-3"}
 
 # Typed scalars keep Float32 results for 0-D arrays on NumPy 1.x.
 _f32 = SCIENCE_FLOAT_DTYPE.type
@@ -80,149 +72,6 @@ class _Model(NamedTuple):
     phase_equation: str
     scientific_reference: str
     attrs: dict[str, object]
-
-
-# ---------------------------------------------------------------------------
-# Input validation
-# ---------------------------------------------------------------------------
-
-
-def _require_data_array(name: str, value: object) -> xr.DataArray:
-    if not isinstance(value, xr.DataArray):
-        raise TypeError(
-            f"{name} must be an xarray.DataArray with explicit units; "
-            "wrap scalar or NumPy inputs in a DataArray"
-        )
-    return value
-
-
-def _require_radians(name: str, value: xr.DataArray) -> None:
-    units = value.attrs.get("units")
-    if units not in _VALID_ANGLE_UNITS:
-        if units is None:
-            detail = "units metadata is missing"
-        else:
-            detail = f"units={units!r} is not radians"
-        raise ValueError(f"{name} has invalid or ambiguous angle units: {detail}")
-
-
-def _require_incidence_reference(incidence_angle: xr.DataArray) -> str:
-    reference = incidence_angle.attrs.get("incidence_angle_reference")
-    if reference is None:
-        raise ValueError("incidence_angle_reference is missing")
-    if reference not in _VALID_INCIDENCE_REFERENCES:
-        raise ValueError(
-            f"incidence_angle_reference {reference!r} is unsupported; "
-            "expected 'local' or 'ellipsoid'"
-        )
-    return reference
-
-
-def _require_dswe_metadata(dswe: xr.DataArray) -> None:
-    units = dswe.attrs.get("units")
-    if units not in _VALID_DSWE_UNITS:
-        raise ValueError(f"dswe must declare units in metres; got {units!r}")
-    definition = dswe.attrs.get("dswe_difference_definition")
-    if definition != DSWE_DEFINITION:
-        raise ValueError(
-            "dswe must explicitly declare "
-            f"dswe_difference_definition={DSWE_DEFINITION!r}; got {definition!r}"
-        )
-
-
-def _validate_alignment(source: xr.DataArray, other: xr.DataArray) -> None:
-    # Messages say phase/incidence_angle for every input pair, as before.
-    if source.dims != other.dims or source.sizes != other.sizes:
-        raise ValueError(
-            "phase and incidence_angle must have identical dimensions and sizes; "
-            "align or resample them at an adapter boundary"
-        )
-    for dim in source.dims:
-        source_coord = source.coords.get(dim)
-        other_coord = other.coords.get(dim)
-        if source_coord is None or other_coord is None:
-            if source_coord is not None or other_coord is not None:
-                raise ValueError(
-                    f"phase and incidence_angle have mismatched coordinate metadata for {dim!r}"
-                )
-        elif not source_coord.equals(other_coord):
-            raise ValueError(
-                f"phase and incidence_angle coordinates differ for dimension {dim!r}"
-            )
-    validate_matching_spatial_ref(source, other, label="phase and incidence_angle")
-
-
-def _validate_inputs(
-    values: xr.DataArray,
-    incidence_angle: xr.DataArray,
-    wavelength_m: float,
-    *,
-    quantity: Literal["phase", "dswe"],
-) -> tuple[xr.DataArray, xr.DataArray, float, str]:
-    """Check phase (or dSWE), incidence angle and wavelength for any model.
-
-    Returns the inputs cast to science precision, the wavelength as a float,
-    and the incidence-angle reference ('local' or 'ellipsoid').
-    """
-    values = _require_data_array(quantity, values)
-    incidence_angle = _require_data_array("incidence_angle", incidence_angle)
-    if quantity == "phase":
-        _require_radians("phase", values)
-    else:
-        _require_dswe_metadata(values)
-    _require_radians("incidence_angle", incidence_angle)
-    incidence_reference = _require_incidence_reference(incidence_angle)
-    if quantity == "phase":
-        require_canonical_phase(values.attrs, "phase")
-    _validate_alignment(values, incidence_angle)
-
-    values = validate_value_range(
-        values,
-        name=quantity,
-        message=f"{quantity} values must be finite; NaN is allowed",
-    )
-    incidence_angle = validate_value_range(
-        incidence_angle,
-        name="incidence_angle",
-        lower_bound=0.0,
-        lower_inclusive=True,
-        upper_exclusive=math.pi / 2.0,
-        message="incidence_angle values must be in [0, pi/2); NaN is allowed",
-    )
-    wavelength_m = validate_positive_scalar("wavelength_m", wavelength_m)
-    return values, incidence_angle, wavelength_m, incidence_reference
-
-
-def _validate_density(
-    like: xr.DataArray, snow_density_kg_m3: xr.DataArray | Real
-) -> xr.DataArray:
-    """Return snow density in kg m-3 on the grid of ``like``."""
-    if isinstance(snow_density_kg_m3, xr.DataArray):
-        density = snow_density_kg_m3
-        if density.attrs.get("units") not in _VALID_DENSITY_UNITS:
-            raise ValueError("snow_density_kg_m3 DataArray must declare units='kg m-3'")
-        if density.ndim == 0:
-            density = density.broadcast_like(like)
-        else:
-            _validate_alignment(like, density)
-    else:
-        density_value = validate_positive_scalar(
-            "snow_density_kg_m3", snow_density_kg_m3
-        )
-        if density_value >= 917.0:
-            raise ValueError("snow_density_kg_m3 values must be in (0, 917)")
-        density = xr.full_like(like, density_value, dtype=SCIENCE_FLOAT_DTYPE)
-
-    density = validate_value_range(
-        density,
-        name="snow_density_kg_m3",
-        lower_bound=0.0,
-        upper_exclusive=917.0,
-        message="snow_density_kg_m3 values must be in (0, 917); NaN is allowed",
-    )
-    density = density.copy(deep=False).rename("snow_density")
-    density.attrs = {"units": "kg m-3"}
-    return density
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +298,7 @@ def compute_leinss_dswe(
     Positive snow-related phase gives positive dSWE (secondary minus reference);
     atmosphere and reference offsets must be handled explicitly.
     """
-    phase, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
     alpha = validate_positive_scalar("alpha", alpha)
@@ -480,10 +329,10 @@ def compute_guneriussen_dswe(
     The published conversion uses water density 1000 kg m-3. Wavelength is
     supplied explicitly in metres.
     """
-    phase, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
-    density = _validate_density(phase, snow_density_kg_m3)
+    density = validate_density(phase, snow_density_kg_m3)
     model = _guneriussen_model(
         incidence_angle, wavelength_m, density, snow_density_kg_m3, permittivity_model
     )
@@ -506,7 +355,7 @@ def compute_oveisgharan_dswe(
     it has no snow-density or Leinss ``alpha`` parameter. Supply a wavelength
     explicitly in metres.
     """
-    phase, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
     model = _oveisgharan_model(
@@ -536,7 +385,7 @@ def compute_oveisgharan_2026_dswe(
     et al. (2026), *The Cryosphere*, 20, 4537, Eq. 1. Supply a wavelength
     explicitly in metres.
     """
-    phase, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    phase, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         phase, incidence_angle, wavelength_m, quantity="phase"
     )
     model = _oveisgharan_model(
@@ -566,7 +415,7 @@ def compute_leinss_phase(
     Exact algebraic inverse of :func:`compute_leinss_dswe`. Returns phase in
     radians using SnowIn's ``reference_minus_secondary`` convention.
     """
-    dswe, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
     alpha = validate_positive_scalar("alpha", alpha)
@@ -587,10 +436,10 @@ def compute_guneriussen_phase(
     Exact algebraic inverse of :func:`compute_guneriussen_dswe`. Returns phase
     in radians using SnowIn's ``reference_minus_secondary`` convention.
     """
-    dswe, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
-    density = _validate_density(dswe, snow_density_kg_m3)
+    density = validate_density(dswe, snow_density_kg_m3)
     model = _guneriussen_model(
         incidence_angle, wavelength_m, density, snow_density_kg_m3, permittivity_model
     )
@@ -608,7 +457,7 @@ def compute_oveisgharan_phase(
     Exact algebraic inverse of :func:`compute_oveisgharan_dswe`. Returns phase
     in radians using SnowIn's ``reference_minus_secondary`` convention.
     """
-    dswe, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
     model = _oveisgharan_model(
@@ -632,7 +481,7 @@ def compute_oveisgharan_2026_phase(
     Exact algebraic inverse of :func:`compute_oveisgharan_2026_dswe`. Returns phase
     in radians using SnowIn's ``reference_minus_secondary`` convention.
     """
-    dswe, incidence_angle, wavelength_m, incidence_reference = _validate_inputs(
+    dswe, incidence_angle, wavelength_m, incidence_reference = validate_inputs(
         dswe, incidence_angle, wavelength_m, quantity="dswe"
     )
     model = _oveisgharan_model(
