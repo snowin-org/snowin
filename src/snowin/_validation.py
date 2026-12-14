@@ -10,6 +10,8 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
+from ._precision import SCIENCE_FLOAT_DTYPE
+
 
 def validate_finite_scalar(name: str, value: object) -> float:
     """Validate a finite real scalar, rejecting booleans and non-scalars."""
@@ -37,6 +39,63 @@ def validate_positive_scalar(name: str, value: object) -> float:
     if not math.isfinite(result) or result <= 0.0:
         raise ValueError(f"{name} must be finite and > 0")
     return result
+
+
+def _check_value_range_block(
+    data: np.ndarray,
+    *,
+    lower_bound: float | None,
+    lower_inclusive: bool,
+    upper_exclusive: float | None,
+    message: str,
+) -> np.ndarray:
+    # Check the supplied domain before rounding to canonical science precision.
+    values = np.asarray(data)
+    invalid = ~np.isnan(values) & ~np.isfinite(values)
+    if lower_bound is not None:
+        invalid |= values < lower_bound if lower_inclusive else values <= lower_bound
+    if upper_exclusive is not None:
+        invalid |= values >= upper_exclusive
+    if np.any(invalid):
+        raise ValueError(message)
+    return values.astype(SCIENCE_FLOAT_DTYPE, copy=False)
+
+
+def validate_value_range(
+    value: xr.DataArray,
+    *,
+    name: str,
+    lower_bound: float | None = None,
+    lower_inclusive: bool = False,
+    upper_exclusive: float | None = None,
+    message: str,
+) -> xr.DataArray:
+    """Reject infinite or out-of-range values and cast to science precision.
+
+    NaN is allowed. Eager values are checked now; Dask chunks are checked when
+    the caller computes them.
+    """
+    data = value.data
+    if np.dtype(data.dtype).kind not in "biuf":
+        raise TypeError(f"{name} must contain real numeric values")
+    bounds = dict(
+        lower_bound=lower_bound,
+        lower_inclusive=lower_inclusive,
+        upper_exclusive=upper_exclusive,
+        message=message,
+    )
+    if hasattr(data, "chunks"):
+        checked = data.map_blocks(
+            _check_value_range_block, dtype=SCIENCE_FLOAT_DTYPE, **bounds
+        )
+        return value.copy(data=checked)
+    try:
+        checked = _check_value_range_block(data, **bounds)
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(exc) == message:
+            raise
+        raise TypeError(f"{name} must contain real numeric values") from exc
+    return value.copy(data=checked)
 
 
 def _crs_class() -> Any | None:
