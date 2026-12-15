@@ -444,7 +444,7 @@ def render_markdown(
     *,
     group_url: str = DEFAULT_GROUP_URL,
 ) -> str:
-    """Render records as a GitHub-native, print-to-PDF Markdown bibliography."""
+    """Render records as a GitHub-native Markdown bibliography."""
     by_year: dict[int, list[tuple[int, str, str, str, str]]] = defaultdict(list)
     for rec in records:
         by_year[rec[0]].append(rec)
@@ -496,11 +496,6 @@ def render_markdown(
         (
             "- **Zotero group library:** "
             f"[SnowIn InSAR SWE Literature]({group_url}) (public read access)"
-        ),
-        (
-            "- **Export to PDF:** Open this page on GitHub and use your browser's "
-            "**Print → Save as PDF** (or convert locally with "
-            "`pandoc docs/insar_swe_literature.md -o insar_swe_literature.pdf`)."
         ),
         (
             "- **Updates & additions:** Missing a study or noticed a preprint that has "

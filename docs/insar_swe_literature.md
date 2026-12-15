@@ -6,7 +6,6 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - **Machine-readable table:** [`insar_swe_literature.csv`](insar_swe_literature.csv)
 - **Zotero group library:** [SnowIn InSAR SWE Literature](https://www.zotero.org/groups/6801133/snowin_insar_swe_literature) (public read access)
-- **Export to PDF:** Open this page on GitHub and use your browser's **Print → Save as PDF** (or convert locally with `pandoc docs/insar_swe_literature.md -o insar_swe_literature.pdf`).
 - **Updates & additions:** Missing a study or noticed a preprint that has been published? Open an [issue](https://github.com/snowin-org/snowin/issues) or submit a pull request.
 
 **Jump to year:** [2027](#2027) · [2026](#2026) · [2025](#2025) · [2024](#2024) · [2023](#2023) · [2022](#2022) · [2021](#2021) · [2020](#2020) · [2019](#2019) · [2018](#2018) · [2017](#2017) · [2016](#2016) · [2015](#2015) · [2014](#2014) · [2011](#2011) · [2010](#2010) · [2004](#2004) · [2003](#2003) · [2002](#2002) · [2001](#2001) · [2000](#2000) · [1999](#1999)
