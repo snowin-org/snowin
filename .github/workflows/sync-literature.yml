@@ -1,0 +1,70 @@
+name: Sync InSAR SWE Literature
+
+on:
+  schedule:
+    # Weekly sync every Monday at 14:00 UTC
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-insar-swe-literature
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync bibliography from public Zotero group (6801133)
+        run: python scripts/sync_zotero_literature.py
+
+      - name: Open or update pull request if bibliography changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- docs/insar_swe_literature.md docs/insar_swe_literature.csv; then
+            echo "Bibliography is already up to date with Zotero group 6801133."
+            exit 0
+          fi
+
+          BRANCH="chore/sync-insar-swe-literature"
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if git fetch origin "$BRANCH" 2>/dev/null && [ -n "$EXISTING" ]; then
+            if git diff --quiet "origin/$BRANCH" -- docs/insar_swe_literature.md docs/insar_swe_literature.csv; then
+              echo "Open PR #${EXISTING} on ${BRANCH} already matches Zotero group 6801133."
+              exit 0
+            fi
+          fi
+
+          COUNT=$(python -c 'import csv; print(sum(1 for _ in csv.DictReader(open("docs/insar_swe_literature.csv", encoding="utf-8"))))')
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add docs/insar_swe_literature.md docs/insar_swe_literature.csv
+          git commit -m "chore(docs): sync InSAR SWE literature from Zotero (${COUNT} studies)"
+          git push --force-with-lease origin "$BRANCH"
+
+          BODY="Automated weekly sync from the public [SnowIn InSAR SWE Literature Zotero Group](https://www.zotero.org/groups/6801133/snowin_insar_swe_literature) (${COUNT} studies total)."
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" \
+              --title "Sync InSAR SWE literature from Zotero (${COUNT} studies)" \
+              --body "$BODY"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "Sync InSAR SWE literature from Zotero (${COUNT} studies)" \
+              --body "$BODY"
+          fi

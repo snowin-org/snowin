@@ -127,7 +127,8 @@ schema version `0.2` and canonical `Float32` science arrays.
   `docs/scientific_sources.md`, update documentation for `oveisgharan_2026`,
   forward phase models, and `apply_phase_corrections`, and add a curated
   109-study InSAR seasonal snow bibliography (`docs/insar_swe_literature.md`
-  and `docs/insar_swe_literature.csv`, 1999–2027).
+  and `docs/insar_swe_literature.csv`, 1999–2027) backed by an automated weekly
+  Zotero group sync (`scripts/sync_zotero_literature.py`).
 
 ### Phase referencing input checks
 

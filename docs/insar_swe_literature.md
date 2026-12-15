@@ -2,11 +2,11 @@
 
 A curated bibliography of **109** interferometric and phase-based seasonal snow (SWE and snow-depth) studies spanning **1999–2027** (60 journal articles, 43 conference papers, 5 preprints, and 1 book chapter), grouped in reverse chronological order.
 
-This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Interferometric Synthetic Aperture Radar (InSAR) for Monitoring Seasonal Snow*, *Water Resources Research*, 62(9), e2025WR042866 ([`10.1029/2025WR042866`](https://doi.org/10.1029/2025WR042866)) and its Zenodo reproducibility archive ([`10.5281/zenodo.21776012`](https://doi.org/10.5281/zenodo.21776012)), updated through **December 2026** with newly published studies and preprints upgraded to peer-reviewed journal articles.
+This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Interferometric Synthetic Aperture Radar (InSAR) for Monitoring Seasonal Snow*, *Water Resources Research*, 62(9), e2025WR042866 ([`10.1029/2025WR042866`](https://doi.org/10.1029/2025WR042866)) and its Zenodo reproducibility archive ([`10.5281/zenodo.21776012`](https://doi.org/10.5281/zenodo.21776012)), and is synced automatically from the public [SnowIn InSAR SWE Literature Zotero Group](https://www.zotero.org/groups/6801133/snowin_insar_swe_literature).
 
 - **Machine-readable table:** [`insar_swe_literature.csv`](insar_swe_literature.csv)
-- **Export to PDF:** Open this page on GitHub and use your browser's **Print → Save as PDF** (or convert locally with `pandoc docs/insar_swe_literature.md -o insar_swe_literature.pdf`).
-- **Updates & additions:** Missing a study or noticed a preprint that has been published? Open an [issue](https://github.com/snowin-org/snowin/issues) or pull request updating both `docs/insar_swe_literature.md` and `docs/insar_swe_literature.csv`.
+- **Zotero group library:** [SnowIn InSAR SWE Literature](https://www.zotero.org/groups/6801133/snowin_insar_swe_literature) (public read access)
+- **Updates & additions:** Missing a study or noticed a preprint that has been published? Open an [issue](https://github.com/snowin-org/snowin/issues) or submit a pull request.
 
 **Jump to year:** [2027](#2027) · [2026](#2026) · [2025](#2025) · [2024](#2024) · [2023](#2023) · [2022](#2022) · [2021](#2021) · [2020](#2020) · [2019](#2019) · [2018](#2018) · [2017](#2017) · [2016](#2016) · [2015](#2015) · [2014](#2014) · [2011](#2011) · [2010](#2010) · [2004](#2004) · [2003](#2003) · [2002](#2002) · [2001](#2001) · [2000](#2000) · [1999](#1999)
 
@@ -92,11 +92,9 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Bonnell, R., Elder, K., McGrath, D., Marshall, H.-P., Starr, B., Adebisi, N., Palomaki, R. T., & Hoppinen, Z. (2024). L-Band InSAR Snow Water Equivalent Retrieval Uncertainty Increases With Forest Cover Fraction. *Geophysical Research Letters*, *51*(24), e2024GL111708. [https://doi.org/10.1029/2024GL111708](https://doi.org/10.1029/2024GL111708)
 
-- Bonnell, R., McGrath, D., Tarricone, J., Marshall, H.-P., Bump, E., Duncan, C., Kampf, S., Lou, Y., Olsen-Mikitowicz, A., Sears, M., Williams, K., Zeller, L., & Zheng, Y. (2024). Evaluating L-band InSAR snow water equivalent retrievals with repeat ground-penetrating radar and terrestrial lidar surveys in northern Colorado. *The Cryosphere*, *18*(8), 3765–3785. [https://doi.org/10.5194/tc-18-3765-2024](https://doi.org/10.5194/tc-18-3765-2024)
+- Bonnell, R., McGrath, D., Tarricone, J., Marshall, H.-P., Bump, E., Duncan, C., Kampf, S., Lou, Y., Olsen-Mikitowicz, A., Sears, M., Williams, K., Zeller, L., & Zheng, Y. (2024). Evaluating L-band InSAR snow water equivalent retrievals with repeat ground-penetrating radar and terrestrial lidar surveys in northern Colorado. *The Cryosphere*, *18*, 3765–3785. [https://doi.org/10.5194/tc-18-3765-2024](https://doi.org/10.5194/tc-18-3765-2024)
 
-- Hoppinen, Z., Oveisgharan, S., Marshall, H.-P., Mower, R., Elder, K., & Vuyovich, C. (2024). Snow water equivalent retrieval over Idaho – Part 2: Using L-band UAVSAR repeat-pass interferometry. *The Cryosphere*, *18*(2), 575–592. [https://doi.org/10.5194/tc-18-575-2024](https://doi.org/10.5194/tc-18-575-2024)
-
-- Jorge Ruiz, J., Merkouriadi, I., Lemmetyinen, J., Cohen, J., Kontu, A., Nagler, T., Pulliainen, J., & Praks, J. (2024). Comparing InSAR Snow Water Equivalent Retrieval Using ALOS2 With In Situ Observations and SnowModel Over the Boreal Forest Area. *IEEE Transactions on Geoscience and Remote Sensing*, *62*, 1–14. [https://doi.org/10.1109/TGRS.2024.3439855](https://doi.org/10.1109/TGRS.2024.3439855)
+- Hoppinen, Z., Oveisgharan, S., Marshall, H.-P., Mower, R., Elder, K., & Vuyovich, C. (2024). Snow water equivalent retrieval over Idaho – Part 2: Using L-band UAVSAR repeat-pass interferometry. *The Cryosphere*, *18*, 575–592. [https://doi.org/10.5194/tc-18-575-2024](https://doi.org/10.5194/tc-18-575-2024)
 
 - Karamvasis, K., Ruiz, J. J., Lemmetyinen, J., Karathanassi, V., & Karantzalos, K. (2024). Enhancing Understanding of Snow Dynamics Using SAR Interferometric Observables: A Case Study in Sodankyla Forest. In *IGARSS 2024 - 2024 IEEE International Geoscience and Remote Sensing Symposium* (pp. 125–129). [https://doi.org/10.1109/IGARSS53475.2024.10640467](https://doi.org/10.1109/IGARSS53475.2024.10640467)
 
@@ -106,7 +104,9 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Nagler, T., Schwaizer, G., Felbauer, L., Mölg, N., Keuris, L., Hetzenecker, M., Nemec, J., Rott, H., & Volden, E. (2024). Monitoring Physical Snow Properties in Alpine Regions using Multisensor Data. In *IGARSS 2024 - 2024 IEEE International Geoscience and Remote Sensing Symposium* (pp. 623–626). [https://doi.org/10.1109/IGARSS53475.2024.10640633](https://doi.org/10.1109/IGARSS53475.2024.10640633)
 
-- Oveisgharan, S., Zinke, R., Hoppinen, Z., & Marshall, H.-P. (2024). Snow water equivalent retrieval over Idaho – Part 1: Using Sentinel-1 repeat-pass interferometry. *The Cryosphere*, *18*(2), 559–574. [https://doi.org/10.5194/tc-18-559-2024](https://doi.org/10.5194/tc-18-559-2024)
+- Oveisgharan, S., Zinke, R., Hoppinen, Z., & Marshall, H.-P. (2024). Snow water equivalent retrieval over Idaho – Part 1: Using Sentinel-1 repeat-pass interferometry. *The Cryosphere*, *18*, 559–574. [https://doi.org/10.5194/tc-18-559-2024](https://doi.org/10.5194/tc-18-559-2024)
+
+- Ruiz, J. J., Merkouriadi, I., Lemmetyinen, J., Cohen, J., Kontu, A., Nagler, T., Pulliainen, J., & Praks, J. (2024). Comparing InSAR Snow Water Equivalent Retrieval Using ALOS2 With In Situ Observations and SnowModel Over the Boreal Forest Area. *IEEE Transactions on Geoscience and Remote Sensing*, *62*, 1–14. [https://doi.org/10.1109/TGRS.2024.3439855](https://doi.org/10.1109/TGRS.2024.3439855)
 
 - Siqueira, P., Tarres, M. C., Adam, M., Sutherland, E., Maloyan, J., Seaver, T., Tessier, R., Tsang, L., Borah, F., Marshall, H.-P., Deeb, E., & Farquharson, G. (2024). SNOWWI: A Three-Frequency InSAR for Snow Science Applications. In *IGARSS 2024 - 2024 IEEE International Geoscience and Remote Sensing Symposium* (pp. 1842–1845). [https://doi.org/10.1109/IGARSS53475.2024.10642002](https://doi.org/10.1109/IGARSS53475.2024.10642002)
 
@@ -126,11 +126,11 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Palermo, G., Raparelli, E., Tuccella, P., Orlandi, M., & Marzano, F. S. (2023). Using Artificial Neural Networks to Couple Satellite C-Band Synthetic Aperture Radar Interferometry and Alpine3D Numerical Model for the Estimation of Snow Cover Extent, Height, and Density. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *16*, 2868–2888. [https://doi.org/10.1109/JSTARS.2023.3253804](https://doi.org/10.1109/JSTARS.2023.3253804)
 
-- Palomaki, R. T., & Sproles, E. A. (2023). Assessment of L-band InSAR snow estimation techniques over a shallow, heterogeneous prairie snowpack. *Remote Sensing of Environment*, *296*, 113744. [https://doi.org/10.1016/j.rse.2023.113744](https://doi.org/10.1016/j.rse.2023.113744)
+- Palomaki, R., & Sproles, E. A. (2023). Assessment of L-band InSAR snow estimation techniques over a shallow, heterogeneous prairie snowpack. *Remote Sensing of Environment*, *296*, 113744. [https://doi.org/10.1016/j.rse.2023.113744](https://doi.org/10.1016/j.rse.2023.113744)
 
 - Pettinato, S., Santi, E., Paloscia, S., Baroni, F., Pilia, S., Santurri, L., Palchetti, E., Bovenga, F., Belmonte, A., Refice, A., Argentiero, I., Colombo, R., Bramati, G., Di Mauro, B., Marin, C., Cuozzo, G., De Gregorio, L., Callegari, M., Heredia, M. S., Premier, V., Notarnicola, C., Pasian, M., Lodigiani, M., Silvestri, L., Cremonese, E., & Montuori, A. (2023). Multi-Frequency SAR Images for Investigations of the Cryosphere: Preliminary Results of Criosar Project. In *IGARSS 2023 - 2023 IEEE International Geoscience and Remote Sensing Symposium* (pp. 1585–1588). [https://doi.org/10.1109/IGARSS52108.2023.10281448](https://doi.org/10.1109/IGARSS52108.2023.10281448)
 
-- Tarricone, J., Webb, R. W., Marshall, H.-P., Nolin, A. W., & Meyer, F. J. (2023). Estimating snow accumulation and ablation with L-band interferometric synthetic aperture radar (InSAR). *The Cryosphere*, *17*(5), 1997–2019. [https://doi.org/10.5194/tc-17-1997-2023](https://doi.org/10.5194/tc-17-1997-2023)
+- Tarricone, J., Webb, R. W., Marshall, H.-P., Nolin, A. W., & Meyer, F. J. (2023). Estimating snow accumulation and ablation with L-band interferometric synthetic aperture radar (InSAR). *The Cryosphere*, *17*, 1997–2019. [https://doi.org/10.5194/tc-17-1997-2023](https://doi.org/10.5194/tc-17-1997-2023)
 
 - Tebaldini, S., Ferro-Famil, L., & Giudici, D. (2023). Potential for Snow Water Equivalent Retrieval by Across-Track Formations of SAR Satellites: A Sensitivity Analysis. In *IGARSS 2023 - 2023 IEEE International Geoscience and Remote Sensing Symposium* (pp. 349–351). [https://doi.org/10.1109/IGARSS52108.2023.10282586](https://doi.org/10.1109/IGARSS52108.2023.10282586)
 
@@ -142,7 +142,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Belinska, K., Fischer, G., Nagler, T., & Hajnsek, I. (2022). Snow Water Equivalent Estimation Using Differential SAR Interferometry and Co-Polar Phase Differences from Airborne SAR Data. In *IGARSS 2022 - 2022 IEEE International Geoscience and Remote Sensing Symposium* (pp. 4545–4548). [https://doi.org/10.1109/IGARSS46834.2022.9883110](https://doi.org/10.1109/IGARSS46834.2022.9883110)
 
-- Eppler, J., & Rabus, B. T. (2022). Adapting InSAR Phase Linking for Seasonally Snow-Covered Terrain. *IEEE Transactions on Geoscience and Remote Sensing*, *60*, 1–13. [https://doi.org/10.1109/TGRS.2022.3186522](https://doi.org/10.1109/TGRS.2022.3186522)
+- Eppler, J., & Rabus, B. T. (2022). Adapting InSAR Phase-Linking for Seasonally Snow-Covered Terrain. *IEEE Transactions on Geoscience and Remote Sensing*, *60*, 1–13. [https://doi.org/10.1109/TGRS.2022.3186522](https://doi.org/10.1109/TGRS.2022.3186522)
 
 - Eppler, J., & Rabus, B. T. (2022). The Effects of Dry Snow on the SAR Impulse Response and Feasibility for Single Channel Snow Water Equivalent Estimation. *IEEE Transactions on Geoscience and Remote Sensing*, *60*, 1–23. [https://doi.org/10.1109/TGRS.2021.3089131](https://doi.org/10.1109/TGRS.2021.3089131)
 
@@ -150,7 +150,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Idowu, A. N., & Marshall, H.-P. (2022). Snow depth retrieval from L-band data based on repeat pass InSAR techniques. In *IGARSS 2022 - 2022 IEEE International Geoscience and Remote Sensing Symposium* (pp. 4248–4251). [https://doi.org/10.1109/IGARSS46834.2022.9884723](https://doi.org/10.1109/IGARSS46834.2022.9884723)
 
-- Korsic, S. T., Solorza, R., Soldano, A., & Notarnicola, C. (2022). Estimación del Equivalente en Agua de Nieve en base a técnicas de Interferometría Diferencial y datos de la constelación SAOCOM. In *2022 IEEE Biennial Congress of Argentina (ARGENCON)* (pp. 1–7). [https://doi.org/10.1109/ARGENCON55245.2022.9939784](https://doi.org/10.1109/ARGENCON55245.2022.9939784)
+- Korsic, S. T., Solorza, R., Soldano, Á., & Notarnicola, C. (2022). Estimación del Equivalente en Agua de Nieve en base a técnicas de Interferometría Diferencial y datos de la constelación SAOCOM. In *2022 IEEE Biennial Congress of Argentina (ARGENCON)* (pp. 1–7). [https://doi.org/10.1109/ARGENCON55245.2022.9939784](https://doi.org/10.1109/ARGENCON55245.2022.9939784)
 
 - Lei, Y., Xu, X., Baldi, C. A., De Bleser, J.-W., Yueh, S. H., Esteban-Fernandez, D., Elder, K., Starr, B., & Siqueira, P. (2022). Dry Snow Parameter Retrieval With Ground-Based Single-Pass Synthetic Aperture Radar Interferometry. *IEEE Transactions on Geoscience and Remote Sensing*, *60*, 1–14. [https://doi.org/10.1109/TGRS.2022.3171269](https://doi.org/10.1109/TGRS.2022.3171269)
 
@@ -180,11 +180,11 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Yang, J., & Li, C. (2021). Assimilation of D-InSAR snow depth data by an ensemble Kalman filter. *Arabian Journal of Geosciences*, *14*(6), 505. [https://doi.org/10.1007/s12517-021-06699-y](https://doi.org/10.1007/s12517-021-06699-y)
 
-- Yueh, S. H., Shah, R., Xu, X., Stiles, B., & Bosch-Lluis, X. (2021). A Satellite Synthetic Aperture Radar Concept Using P-Band Signals of Opportunity. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *14*, 2796–2816. [https://doi.org/10.1109/JSTARS.2021.3059242](https://doi.org/10.1109/JSTARS.2021.3059242)
+- Yueh, S., Shah, R., Xu, X., Stiles, B., & Bosch-Lluis, X. (2021). A Satellite Synthetic Aperture Radar Concept Using P-Band Signals of Opportunity. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *14*, 2796–2816. [https://doi.org/10.1109/JSTARS.2021.3059242](https://doi.org/10.1109/JSTARS.2021.3059242)
 
 ## 2020
 
-- Dagurov, P., Chimitdorzhiev, T., Dmitriev, A., & Dobrynin, S. (2020). Estimation of snow water equivalent from L-band radar interferometry: simulation and experiment. *International Journal of Remote Sensing*, *41*(24), 9328–9359. [https://doi.org/10.1080/01431161.2020.1798551](https://doi.org/10.1080/01431161.2020.1798551)
+- Dagurov, P. N., Chimitdorzhiev, T. N., Dmitriev, A. V., & Dobrynin, S. I. (2020). Estimation of snow water equivalent from L-band radar interferometry: simulation and experiment. *International Journal of Remote Sensing*, *41*(24), 9328–9359. [https://doi.org/10.1080/01431161.2020.1798551](https://doi.org/10.1080/01431161.2020.1798551)
 
 - Jorge Ruiz, J., Vehmas, R., Lemmetyinen, J., Uusitalo, J., Lahtinen, J., Lehtinen, K., Kontu, A., Rautiainen, K., Tarvainen, R., Pulliainen, J., & Praks, J. (2020). SodSAR: A Tower-Based 1–10 GHz SAR System for Snow, Soil and Vegetation Studies. *Sensors*, *20*(22), 6702. [https://doi.org/10.3390/s20226702](https://doi.org/10.3390/s20226702)
 
@@ -202,7 +202,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 ## 2018
 
-- Leinss, S., Antropov, O., Vehvilainen, J., Lemmetyinen, J., Hajnsek, I., & Praks, J. (2018). Wet Snow Depth from Tandem-X Single-Pass InSAR DEM Differencing. In *IGARSS 2018 - 2018 IEEE International Geoscience and Remote Sensing Symposium* (pp. 8500–8503). [https://doi.org/10.1109/IGARSS.2018.8518661](https://doi.org/10.1109/IGARSS.2018.8518661)
+- Leinss, S., Antropov, O., Vehviläinen, J., Lemmetyinen, J., Hajnsek, I., & Praks, J. (2018). Wet Snow Depth from Tandem-X Single-Pass InSAR DEM Differencing. In *IGARSS 2018 - 2018 IEEE International Geoscience and Remote Sensing Symposium* (pp. 8500–8503). [https://doi.org/10.1109/IGARSS.2018.8518661](https://doi.org/10.1109/IGARSS.2018.8518661)
 
 - Shah, R., Yueh, S., Xu, X., Elder, K., Huang, H., & Tsang, L. (2018). Experimental Results of Snow Measurement Using P-Band Signals of Opportunity. In *IGARSS 2018 - 2018 IEEE International Geoscience and Remote Sensing Symposium* (pp. 6280–6283). [https://doi.org/10.1109/IGARSS.2018.8517749](https://doi.org/10.1109/IGARSS.2018.8517749)
 
@@ -220,9 +220,9 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Shah, R., Xu, X., Yueh, S., Chae, C. S., Elder, K., Starr, B., & Kim, Y. (2017). Remote Sensing of Snow Water Equivalent Using P-Band Coherent Reflection. *IEEE Geoscience and Remote Sensing Letters*, *14*(3), 309–313. [https://doi.org/10.1109/LGRS.2016.2636664](https://doi.org/10.1109/LGRS.2016.2636664)
 
-- Yueh, S. H., Xu, X., Shah, R., Kim, Y., Garrison, J. L., Komanduru, A., & Elder, K. (2017). Remote Sensing of Snow Water Equivalent Using Coherent Reflection From Satellite Signals of Opportunity: Theoretical Modeling. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *10*(12), 5529–5540. [https://doi.org/10.1109/JSTARS.2017.2743172](https://doi.org/10.1109/JSTARS.2017.2743172)
+- Yueh, S., Shah, R., Xu, X., Elder, K., Chae, C. S., Margulis, S., Liston, G., Durand, M., & Derksen, C. (2017). HydroCube mission concept: P-Band signals of opportunity for remote sensing of snow and root zone soil moisture. In *Sensors, Systems, and Next-Generation Satellites XXI (Proc. SPIE 10423, 104230L)* (pp. 114–123). [https://doi.org/10.1117/12.2278511](https://doi.org/10.1117/12.2278511)
 
-- Yueh, S., Shah, R., Xu, X., Elder, K., Chae, C. S., Margulis, S., Liston, G. E., Durand, M., & Derksen, C. (2017). HydroCube Mission concept: P-Band signals of opportunity for remote sensing of snow and root zone soil moisture. In *Sensors, Systems, and Next-Generation Satellites XXI (Proc. SPIE 10423, 104230L)* (pp. 114–123). [https://doi.org/10.1117/12.2278511](https://doi.org/10.1117/12.2278511)
+- Yueh, S., Xu, X., Shah, R., Kim, Y., Garrison, J. L., Komanduru, A., & Elder, K. (2017). Remote Sensing of Snow Water Equivalent Using Coherent Reflection From Satellite Signals of Opportunity: Theoretical Modeling. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *10*(12), 5529–5540. [https://doi.org/10.1109/JSTARS.2017.2743172](https://doi.org/10.1109/JSTARS.2017.2743172)
 
 ## 2016
 
@@ -250,7 +250,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 ## 2004
 
-- Engen, G., Guneriussen, T., & Overrein, O. (2004). Delta-K Interferometric SAR Technique for Snow Water Equivalent (SWE) Retrieval. *IEEE Geoscience and Remote Sensing Letters*, *1*(2), 57–61. [https://doi.org/10.1109/LGRS.2003.822880](https://doi.org/10.1109/LGRS.2003.822880)
+- Engen, G., Guneriussen, T., & Overrein, Y. (2004). Delta-K interferometric SAR technique for snow water equivalent (SWE) retrieval. *IEEE Geoscience and Remote Sensing Letters*, *1*(2), 57–61. [https://doi.org/10.1109/LGRS.2003.822880](https://doi.org/10.1109/LGRS.2003.822880)
 
 ## 2003
 
