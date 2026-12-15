@@ -16,6 +16,7 @@
   <a href="docs/"><strong>Docs</strong></a> ·
   <a href="notebooks/README.md"><strong>Notebooks</strong></a> ·
   <a href="docs/scientific_sources.md"><strong>Scientific Sources</strong></a> ·
+  <a href="docs/insar_swe_literature.md"><strong>InSAR SWE Literature</strong></a> ·
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
   <a href="https://github.com/snowin-org/snowin/issues"><strong>Issues</strong></a>
 </p>
@@ -217,6 +218,7 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
   [Scientific conventions](docs/scientific_conventions.md) ·
   [Data model](docs/data_model.md) ·
   [Scientific sources & equations](docs/scientific_sources.md) ·
+  [InSAR SWE literature (1999–2026)](docs/insar_swe_literature.md) ·
   [DEM vertical datums](docs/vertical_datums.md) ·
   [Phase contract migration (schema 0.2)](docs/phase_migration.md)
 
