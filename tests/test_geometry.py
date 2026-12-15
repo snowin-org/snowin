@@ -57,10 +57,274 @@ def test_default_dem_source_is_nisar_cop30():
         heights=np.array([0.0, 200.0]),
         x_radar=np.array([0.0, 1.0, 2.0]),
         y_radar=np.array([0.0, 1.0, 2.0]),
+        require_vertical_datum_match=True,
         progress=False,
     )
     assert incidence.attrs["dem_source"] == "nisar_cop30"
     assert incidence.attrs["dem_vertical_datum"] == "WGS84 ellipsoid"
+    assert incidence.attrs["dem_height_reference"] == "ellipsoidal"
+    assert incidence.attrs["vertical_datum_status"] == "matched"
+
+
+@pytest.mark.parametrize("dem_source", ["nisar_cop30", "tandem30"])
+def test_ellipsoidal_dem_rejects_vertical_correction_to_prevent_double_geoid(
+    dem_source,
+):
+    dem = _dem(np.full((3, 3), 100.0))
+    correction = xr.DataArray(
+        np.full((3, 3), 15.0),
+        dims=("y", "x"),
+        coords=dem.coords,
+        attrs={"units": "m"},
+    )
+    with pytest.raises(ValueError, match="already declared WGS84 ellipsoidal"):
+        compute_local_incidence(
+            dem,
+            *_constant_los(np.deg2rad(30.0), (2, 3, 3)),
+            heights=np.array([0.0, 200.0]),
+            x_radar=np.array([0.0, 1.0, 2.0]),
+            y_radar=np.array([0.0, 1.0, 2.0]),
+            vertical_correction_m=correction,
+            dem_source=dem_source,
+            progress=False,
+        )
+
+
+def test_open_dem_rejects_conflicting_compound_vertical_crs(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.crs import CRS
+    from rasterio.transform import from_origin
+
+    egm2008_path = tmp_path / "cop30_egm2008.tif"
+    with rasterio.open(
+        egm2008_path,
+        "w",
+        driver="GTiff",
+        height=3,
+        width=3,
+        count=1,
+        dtype="float32",
+        crs=CRS.from_string("EPSG:32613+3855"),
+        transform=from_origin(-0.5, 2.5, 1.0, 1.0),
+    ) as dst:
+        dst.write(np.full((3, 3), 2500.0, dtype="float32"), 1)
+
+    with pytest.raises(ValueError, match="non-ellipsoidal vertical datum"):
+        _open_dem(
+            egm2008_path,
+            x=np.arange(3.0),
+            y=np.array([2.0, 1.0, 0.0]),
+            epsg_code=32613,
+            dem_source="nisar_cop30",
+        )
+
+    # Matching orthometric declaration succeeds; conflicting orthometric datum fails.
+    matched = _open_dem(
+        egm2008_path,
+        x=np.arange(3.0),
+        y=np.array([2.0, 1.0, 0.0]),
+        epsg_code=32613,
+        dem_source="cop30",
+    )
+    np.testing.assert_allclose(matched.values, 2500.0, rtol=0.0, atol=1e-6)
+    with pytest.raises(ValueError, match="conflicts with dem_source"):
+        _open_dem(
+            egm2008_path,
+            x=np.arange(3.0),
+            y=np.array([2.0, 1.0, 0.0]),
+            epsg_code=32613,
+            dem_source="srtm30",
+        )
+
+    # Other orthometric datums (e.g. CGVD2013) and 3-D ellipsoidal CRSs (EPSG:4979)
+    # must also be rejected when they contradict dem_source.
+    cgvd_path = tmp_path / "cgvd2013.tif"
+    with rasterio.open(
+        cgvd_path,
+        "w",
+        driver="GTiff",
+        height=3,
+        width=3,
+        count=1,
+        dtype="float32",
+        crs=CRS.from_string("EPSG:32613+6647"),
+        transform=from_origin(-0.5, 2.5, 1.0, 1.0),
+    ) as dst:
+        dst.write(np.full((3, 3), 2500.0, dtype="float32"), 1)
+    with pytest.raises(ValueError, match="conflicts with dem_source"):
+        _open_dem(
+            cgvd_path,
+            x=np.arange(3.0),
+            y=np.array([2.0, 1.0, 0.0]),
+            epsg_code=32613,
+            dem_source="cop30",
+        )
+
+    ellip_3d_path = tmp_path / "wgs84_3d.tif"
+    with rasterio.open(
+        ellip_3d_path,
+        "w",
+        driver="GTiff",
+        height=3,
+        width=3,
+        count=1,
+        dtype="float32",
+        crs=CRS.from_string("EPSG:4979"),
+        transform=from_origin(-105.001, 40.003, 0.001, 0.001),
+    ) as dst:
+        dst.write(np.full((3, 3), 2500.0, dtype="float32"), 1)
+    with pytest.raises(ValueError, match="3-D ellipsoidal heights"):
+        _open_dem(
+            ellip_3d_path,
+            x=np.arange(3.0),
+            y=np.array([2.0, 1.0, 0.0]),
+            epsg_code=32613,
+            dem_source="cop30",
+        )
+
+
+def test_vertical_correction_raster_works_with_dem_carrying_spatial_ref(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    geoid_path = tmp_path / "geoid.tif"
+    with rasterio.open(
+        geoid_path,
+        "w",
+        driver="GTiff",
+        height=3,
+        width=3,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32613",
+        transform=from_origin(-0.5, 2.5, 1.0, 1.0),
+    ) as dst:
+        dst.write(np.full((3, 3), 10.0, dtype="float32"), 1)
+
+    dem = _dem(
+        np.full((3, 3), 100.0),
+        attrs={"vertical_datum": "EGM2008", "height_reference": "orthometric"},
+    ).assign_coords(spatial_ref=xr.DataArray(0, attrs={"epsg_code": 32613}))
+    incidence = compute_local_incidence(
+        dem,
+        *_constant_los(np.deg2rad(30.0), (2, 3, 3)),
+        heights=np.array([105.0, 115.0]),
+        x_radar=np.array([0.0, 1.0, 2.0]),
+        y_radar=np.array([0.0, 1.0, 2.0]),
+        vertical_correction_m=geoid_path,
+        require_vertical_datum_match=True,
+        dem_source="cop30",
+        progress=False,
+    )
+    np.testing.assert_allclose(incidence, np.deg2rad(30.0), atol=1e-6)
+
+    dem_bad_sr = _dem(np.full((3, 3), 100.0)).assign_coords(
+        spatial_ref=xr.DataArray(0, attrs={"epsg_code": 32611})
+    )
+    dem_bad_sr.attrs.pop("epsg_code")
+    with pytest.raises(ValueError, match="conflicts with the target epsg_code"):
+        compute_local_incidence(
+            dem_bad_sr,
+            *_constant_los(np.deg2rad(30.0), (2, 3, 3)),
+            heights=np.array([0.0, 200.0]),
+            x_radar=np.array([0.0, 1.0, 2.0]),
+            y_radar=np.array([0.0, 1.0, 2.0]),
+            epsg_code=32613,
+            progress=False,
+        )
+
+
+def test_open_dem_masks_internal_raster_mask_int16_nodata_and_sparse_void_edges(
+    tmp_path,
+):
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    # 1. Internal GDAL mask band without a nodata tag must become NaN.
+    masked_path = tmp_path / "masked_dem.tif"
+    arr = np.full((4, 4), 100.0, dtype="float32")
+    arr[0, 0] = -9999.0
+    with rasterio.open(
+        masked_path,
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32613",
+        transform=from_origin(-0.5, 3.5, 1.0, 1.0),
+    ) as dst:
+        dst.write(arr, 1)
+        band_mask = np.full((4, 4), 255, dtype="uint8")
+        band_mask[0, 0] = 0
+        dst.write_mask(band_mask)
+    reproj_masked = _open_dem(
+        masked_path,
+        x=np.arange(4.0),
+        y=np.array([3.0, 2.0, 1.0, 0.0]),
+        epsg_code=32613,
+    )
+    assert np.isnan(reproj_masked.values[0, 0])
+    np.testing.assert_allclose(reproj_masked.values[1:, 1:], 100.0, atol=1e-6)
+
+    # 2. int16 raster (e.g., SRTM) with integer nodata masks cleanly to NaN.
+    int16_path = tmp_path / "srtm_int16.tif"
+    int_arr = np.full((3, 3), 1200, dtype="int16")
+    int_arr[0, 0] = -32768
+    with rasterio.open(
+        int16_path,
+        "w",
+        driver="GTiff",
+        height=3,
+        width=3,
+        count=1,
+        dtype="int16",
+        crs="EPSG:32613",
+        transform=from_origin(-0.5, 2.5, 1.0, 1.0),
+        nodata=-32768,
+    ) as dst:
+        dst.write(int_arr, 1)
+    reproj_int = _open_dem(
+        int16_path,
+        x=np.arange(3.0),
+        y=np.array([2.0, 1.0, 0.0]),
+        epsg_code=32613,
+        dem_source="srtm30",
+    )
+    assert np.isnan(reproj_int.values[0, 0])
+    np.testing.assert_allclose(reproj_int.values[1:, 1:], 1200.0, atol=1e-6)
+
+    # 3. Void-edge bilinear weight < 0.5 masks to NaN instead of extrapolating.
+    void_path = tmp_path / "void_edge.tif"
+    void_arr = np.full((4, 4), np.nan, dtype="float32")
+    void_arr[0, 0] = 100.0
+    void_arr[0, 1] = 100.0
+    void_arr[1, 0] = 100.0
+    void_arr[1, 1] = 100.0
+    with rasterio.open(
+        void_path,
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32613",
+        transform=from_origin(-0.5, 3.5, 1.0, 1.0),
+        nodata=np.nan,
+    ) as dst:
+        dst.write(void_arr, 1)
+    # x=0.5, y=2.5 sits in the 2x2 valid block (weight=1.0);
+    # x=1.9, y=1.1 is 0.9 cells past the void boundary (weight=0.01 < 0.5).
+    reproj_void = _open_dem(
+        void_path,
+        x=np.array([0.5, 1.9]),
+        y=np.array([2.5, 1.1]),
+        epsg_code=32613,
+    )
+    np.testing.assert_allclose(reproj_void.values[0, 0], 100.0, atol=1e-6)
+    assert np.isnan(reproj_void.values[1, 1])
 
 
 def test_sloped_dem_returns_known_incidence_angle():

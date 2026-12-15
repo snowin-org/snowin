@@ -130,7 +130,7 @@ def test_interpolate_radar_grid_to_dem_3d_and_2d_eager_and_dask():
     da = pytest.importorskip("dask.array")
     pytest.importorskip("scipy")
 
-    dem = _curved_dem(6, 8)
+    dem = _curved_dem(6, 8).assign_attrs(height_reference="orthometric")
     corr = xr.DataArray(
         np.full(dem.shape, 25.0),
         dims=("y", "x"),
@@ -152,11 +152,25 @@ def test_interpolate_radar_grid_to_dem_3d_and_2d_eager_and_dask():
         attrs={"units": "rad"},
     )
 
-    eager = interpolate_radar_grid_to_dem(screen_3d, dem, vertical_correction_m=corr)
+    eager = interpolate_radar_grid_to_dem(
+        screen_3d,
+        dem,
+        vertical_correction_m=corr,
+        dem_source="cop30",
+        require_vertical_datum_match=True,
+    )
     chunked = interpolate_radar_grid_to_dem(
-        screen_3d, dem, vertical_correction_m=corr, geometry_chunks=(3, 4)
+        screen_3d,
+        dem,
+        vertical_correction_m=corr,
+        dem_source="cop30",
+        require_vertical_datum_match=True,
+        geometry_chunks=(3, 4),
     )
     assert isinstance(chunked.data, da.Array)
+    assert eager.attrs["vertical_datum_status"] == (
+        "corrected_with_supplied_geoid_undulation"
+    )
 
     dxx, dyy = np.meshgrid(dem.coords["x"].values, dem.coords["y"].values)
     expected = (
@@ -166,6 +180,48 @@ def test_interpolate_radar_grid_to_dem_3d_and_2d_eager_and_dask():
     )
     np.testing.assert_allclose(eager.values, expected, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(chunked.compute().values, expected, rtol=1e-5, atol=1e-5)
+
+    # Misaligned vertical_correction_m without epsg_code must raise, not broadcast.
+    bad_corr = xr.DataArray(
+        np.full(dem.shape, 25.0),
+        dims=("y", "x"),
+        coords={"y": dem.coords["y"].values + 100.0, "x": dem.coords["x"].values},
+        attrs={"units": "m"},
+    )
+    with pytest.raises(ValueError, match="y coordinates must match"):
+        interpolate_radar_grid_to_dem(screen_3d, dem, vertical_correction_m=bad_corr)
+
+    # Ellipsoidal DEM must reject vertical_correction_m to avoid double geoid shift,
+    # even when dem_source is omitted and only vertical_datum="WGS84 ellipsoid" is set.
+    with pytest.raises(ValueError, match="already declared WGS84 ellipsoidal"):
+        interpolate_radar_grid_to_dem(
+            screen_3d,
+            _curved_dem(6, 8),
+            vertical_correction_m=corr,
+            dem_source="nisar_cop30",
+        )
+    ellip_by_datum = _curved_dem(6, 8).assign_attrs(vertical_datum="WGS84 ellipsoid")
+    ellip_by_datum.attrs.pop("height_reference")
+    with pytest.raises(ValueError, match="already declared WGS84 ellipsoidal"):
+        interpolate_radar_grid_to_dem(
+            screen_3d, ellip_by_datum, vertical_correction_m=corr
+        )
+
+    # Conflicting spatial_ref on vertical_correction_m or dem must raise CRS mismatch.
+    bad_crs_corr = corr.assign_coords(
+        spatial_ref=xr.DataArray(0, attrs={"epsg_code": 32611})
+    )
+    with pytest.raises(ValueError, match="CRS mismatch"):
+        interpolate_radar_grid_to_dem(
+            screen_3d, dem, vertical_correction_m=bad_crs_corr
+        )
+
+    bad_crs_dem = dem.assign_coords(
+        spatial_ref=xr.DataArray(0, attrs={"epsg_code": 32611})
+    )
+    bad_crs_dem.attrs.pop("epsg_code")
+    with pytest.raises(ValueError, match="conflicts with the target epsg_code"):
+        interpolate_radar_grid_to_dem(screen_3d, bad_crs_dem, epsg_code=32613)
 
     # 2-D radar grid
     screen_2d = xr.DataArray(
@@ -178,6 +234,95 @@ def test_interpolate_radar_grid_to_dem_3d_and_2d_eager_and_dask():
     out_2d = interpolate_radar_grid_to_dem(screen_2d, dem)
     expected_2d = 0.002 * (dyy - 4300000.0) + 0.003 * (dxx - 500000.0)
     np.testing.assert_allclose(out_2d.values, expected_2d, rtol=1e-5, atol=1e-5)
+
+
+def test_apply_phase_corrections_validates_aligned_dem_crs_and_vertical_datum():
+    pytest.importorskip("scipy")
+    dem = _curved_dem(4, 4)
+    sr_pair = xr.DataArray(0, name="spatial_ref", attrs={"epsg_code": 32613})
+    phase = xr.DataArray(
+        np.full((4, 4), 2.5, dtype=np.float32),
+        dims=("y", "x"),
+        coords=dem.coords,
+        attrs={
+            "units": "rad",
+            "phase_difference_definition": "reference_minus_secondary",
+        },
+    )
+    hydro = xr.DataArray(
+        np.full((2, 2, 2), 0.2, dtype=np.float32),
+        dims=("radar_height", "radar_y", "radar_x"),
+        coords={
+            "radar_height": np.array([2000.0, 3500.0]),
+            "radar_y": np.array([4299990.0, 4300120.0]),
+            "radar_x": np.array([499990.0, 500140.0]),
+        },
+        attrs={"units": "rad"},
+    )
+    pair = xr.Dataset(
+        {"phase": phase, "hydro_tropo": hydro},
+        coords={"spatial_ref": sr_pair},
+        attrs={"phase_difference_definition": "reference_minus_secondary"},
+    )
+
+    # Same-grid DEM with conflicting EPSG must fail even when y/x values match.
+    dem_wrong_epsg = dem.assign_attrs(epsg_code=32611)
+    with pytest.raises(ValueError, match="conflicts with pair spatial_ref epsg_code"):
+        apply_phase_corrections(
+            pair,
+            layers=("hydro_tropo",),
+            operations={"hydro_tropo": "subtract"},
+            dem=dem_wrong_epsg,
+        )
+
+    # Same-grid orthometric DEM conflicting with dem_source='nisar_cop30' must fail.
+    dem_ortho = dem.assign_attrs(
+        vertical_datum="EGM2008", height_reference="orthometric"
+    )
+    with pytest.raises(ValueError, match="conflicts with dem_source"):
+        apply_phase_corrections(
+            pair,
+            layers=("hydro_tropo",),
+            operations={"hydro_tropo": "subtract"},
+            dem=dem_ortho,
+            dem_source="nisar_cop30",
+        )
+
+    # Same-grid orthometric DEM under dem_source='cop30' enforces strict datum matching.
+    with pytest.raises(ValueError, match="vertical_correction_m"):
+        apply_phase_corrections(
+            pair,
+            layers=("hydro_tropo",),
+            operations={"hydro_tropo": "subtract"},
+            dem=dem_ortho,
+            dem_source="cop30",
+            require_vertical_datum_match=True,
+        )
+
+    # Supplying geoid undulation satisfies strict datum matching.
+    geoid = xr.DataArray(
+        np.full((4, 4), 15.0), dims=("y", "x"), coords=dem.coords, attrs={"units": "m"}
+    )
+    corrected = apply_phase_corrections(
+        pair,
+        layers=("hydro_tropo",),
+        operations={"hydro_tropo": "subtract"},
+        dem=dem_ortho,
+        dem_source="cop30",
+        vertical_correction_m=geoid,
+        require_vertical_datum_match=True,
+    )
+    np.testing.assert_allclose(corrected.phase_corrected.values, 2.3, atol=1e-5)
+
+    # Unknown dem_source fails immediately.
+    with pytest.raises(ValueError, match="dem_source must be one of"):
+        apply_phase_corrections(
+            pair,
+            layers=("hydro_tropo",),
+            operations={"hydro_tropo": "subtract"},
+            dem=dem,
+            dem_source="unknown_dem",  # type: ignore[arg-type]
+        )
 
 
 def test_apply_phase_corrections_is_explicit_auditable_and_preserves_raw_and_close():
