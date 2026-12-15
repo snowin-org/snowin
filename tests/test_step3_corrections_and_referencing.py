@@ -436,6 +436,7 @@ def test_apply_phase_corrections_is_explicit_auditable_and_preserves_raw_and_clo
     assert hasattr(lazy_out.phase_corrected.data, "chunks")
     with pytest.raises(ValueError, match="finite or NaN"):
         lazy_out.phase_corrected.compute()
+    lazy_out.close()
 
     pair.close()
     assert closed == ["ok"]
