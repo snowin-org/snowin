@@ -146,6 +146,8 @@ The following variables are optional and retain distinct scientific roles:
 | `ionosphere_unc` | `("y", "x")`, radians | Uncertainty reported for the ionospheric phase screen. |
 | `hydro_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Hydrostatic tropospheric phase screen on the native radar grid. |
 | `wet_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Wet tropospheric phase screen on the native radar grid. |
+| `phase_corrected` | `("y", "x")`, radians | Phase in the SnowIn convention after explicit `apply_phase_corrections()` operations; raw `phase` remains untouched. |
+| `water_mask` | boolean | GUNW WRS water flag (`True` where the decoded WRS water digit is non-zero; not a positive validity support layer). |
 | `product_valid` | boolean | Whether product support/validity is known for the sample. Absence means unknown, not valid. |
 | `geometry_valid` | boolean | Whether the selected incidence angle is finite and in `[0, pi/2)`; false samples have missing incidence and are excluded from dSWE. |
 | `reference_supported` | boolean | Whether the sample has support for a declared reference operation. |
@@ -159,7 +161,8 @@ Reference-phase outputs are optional and are not implicit quality masks:
 
 | Variable | Dimensions | Meaning |
 | --- | --- | --- |
-| `phase_referenced` | `("y", "x")` | Phase using the SnowIn convention after subtraction of the explicitly estimated reference offset, in radians. It remains missing when reference estimation is unsupported. |
+| `phase_referenced` | `("y", "x")` | Phase using the SnowIn convention after subtraction of the explicitly estimated reference offset or ramp, in radians. It remains missing when reference estimation is unsupported. |
+| `reference_ramp_rad` | `("y", "x")` | Evaluated linear reference phase ramp surface in radians when `apply_reference_ramp()` is used. |
 | `reference_estimate_supported` | scalar | Whether the global reference estimate is supported for the pair. Its `scope` attribute identifies it as a reference-estimate status, not a pixelwise validity mask. The separate optional `reference_supported` variable remains available for spatial support. |
 
 An auditable reference estimate may also carry a
@@ -257,7 +260,7 @@ Dataset-level dSWE metadata does not substitute for the variable attribute.
 Missing, empty, or unsupported definitions raise an actionable error; no sign
 is inferred from a schema version, phase definition, or numeric values.
 
-All three retrieval methods set the required definition. Preserve their
+All four retrieval methods set the required definition. Preserve their
 attributes through support masking and other processing. For externally
 produced or saved dSWE, verify processing provenance before declaring this
 attribute; adding metadata does not validate or convert the numeric sign.

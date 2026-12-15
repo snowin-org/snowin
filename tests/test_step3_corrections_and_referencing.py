@@ -539,3 +539,57 @@ def test_reference_masks_must_be_boolean():
         extract_station_contributors(
             pair, [{"x": 110.0, "y": 10.0}], support_mask=nan_mask
         )
+
+
+def test_reference_builder_metadata_and_export_hygiene(monkeypatch):
+    import typing
+
+    import snowin.reference.phase as ref_phase
+    import snowin.reference.spatial as ref_spatial
+    import snowin.snow as snow_mod
+    from snowin.reference import estimate_reference_offset
+    from snowin.snow import compute_guneriussen_dswe, compute_guneriussen_phase
+
+    # Public typing exports & PEP 484 float compatibility for py.typed consumers
+    assert "DensityPermittivityModel" in snow_mod.__all__
+    for fn in (compute_guneriussen_dswe, compute_guneriussen_phase):
+        hints = typing.get_type_hints(fn)
+        assert hints["snow_density_kg_m3"] == (xr.DataArray | float)
+
+    # Internal builders remain excluded from snowin.reference.phase.__all__
+    assert "offset_estimate" not in ref_phase.__all__
+    assert "aggregate_offset" not in ref_phase.__all__
+    with pytest.raises(ValueError, match="unsupported reference aggregation method"):
+        ref_phase.aggregate_offset(np.array([0.1]), np.array([1.0]), "unknown")
+
+    # Boolean reference_eligible carries no radian units, and insufficient
+    # snow-free pixels preserve the actual eligible pixel count
+    obs = xr.DataArray([0.4, 0.6], dims=("station",), attrs=_PHASE_ATTRS)
+    exp = xr.DataArray([0.1, 0.2], dims=("station",), attrs=_PHASE_ATTRS)
+    est = estimate_reference_offset(
+        obs, exp, xr.DataArray([1.0, 1.0], dims=("station",))
+    )
+    assert "units" not in est.reference_eligible.attrs
+
+    pair = xr.Dataset(
+        {"phase": _grid(np.ones((2, 3)), _PHASE_ATTRS)}, attrs=_PHASE_ATTRS
+    )
+    two_pixels = xr.DataArray(
+        [[True, True, False], [False, False, False]], dims=("y", "x"), coords=_GRID
+    )
+    insuff = reference_to_snow_free_mask(pair, two_pixels, min_pixels=5)
+    assert insuff.reference_total_weight.attrs["units"] == "1"
+    assert int(insuff.reference_eligible_count.item()) == 2
+    assert insuff.attrs["phase_reference_eligible_count"] == 2
+    assert insuff.attrs["snow_free_pixel_count"] == 2
+
+    # Missing pyproj/rasterio cites SnowIn's 'geometry' extra
+    monkeypatch.setattr(
+        ref_spatial,
+        "import_module",
+        lambda _name: (_ for _ in ()).throw(ImportError("missing")),
+    )
+    with pytest.raises(ImportError, match="'geometry' extra"):
+        ref_spatial._transform_lonlat_to_pair_xy(
+            np.array([-106.0]), np.array([39.0]), 32613
+        )

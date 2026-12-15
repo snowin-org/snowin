@@ -1,4 +1,5 @@
 from .dswe import (
+    DensityPermittivityModel,
     compute_guneriussen_dswe,
     compute_guneriussen_phase,
     compute_leinss_dswe,
@@ -10,6 +11,7 @@ from .dswe import (
 )
 
 __all__ = [
+    "DensityPermittivityModel",
     "compute_guneriussen_dswe",
     "compute_guneriussen_phase",
     "compute_leinss_dswe",

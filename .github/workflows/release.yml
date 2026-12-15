@@ -26,6 +26,11 @@ jobs:
           python-version: "3.12"
       - name: Install build frontend
         run: python -m pip install --upgrade pip "build>=1.2"
+      - name: Require a version tag when PyPI publication is requested
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_pypi && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "::error::PyPI publication requires dispatching the Release workflow from a v* version tag, not ${GITHUB_REF}."
+          exit 1
       - name: Verify version tag matches package metadata
         if: startsWith(github.ref, 'refs/tags/v')
         run: |

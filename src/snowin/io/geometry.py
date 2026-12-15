@@ -20,6 +20,7 @@ from ._geometry_dask import (
     _dask_incidence_array,
     _dask_scalar_3d_array,
     _normalize_geometry_chunks,
+    _require_scipy_interpolator,
 )
 
 DEMSource = Literal["nisar_cop30", "cop30", "tandem30", "srtm30"]
@@ -398,19 +399,16 @@ def compute_local_incidence(
             normal_x /= magnitude
             normal_y /= magnitude
             normal_z /= magnitude
-        try:
-            from scipy.interpolate import RegularGridInterpolator
-        except ImportError as exc:
-            raise ImportError(
-                "Local-incidence geometry requires SnowIn's optional "
-                "'geometry' extra (scipy)"
-            ) from exc
+        interpolator_cls = _require_scipy_interpolator(
+            "Local-incidence geometry requires SnowIn's optional "
+            "'geometry' extra (scipy)"
+        )
 
         yy, xx = np.meshgrid(y, x, indexing="ij")
         points = np.column_stack((elevation.ravel(), yy.ravel(), xx.ravel()))
         interpolated = []
         for values in sorted_arrays:
-            interpolator = RegularGridInterpolator(
+            interpolator = interpolator_cls(
                 (sorted_height, sorted_y, sorted_x),
                 values,
                 bounds_error=False,
@@ -913,14 +911,11 @@ def interpolate_radar_grid_to_dem(
                 f"DEM surface or target grid extends outside radar-grid {screen.name or 'screen'} cube"
             )
         if geometry_chunks is None:
-            try:
-                from scipy.interpolate import RegularGridInterpolator
-            except ImportError as exc:
-                raise ImportError(
-                    "Radar-grid interpolation requires SnowIn's optional "
-                    "'geometry' extra (scipy)"
-                ) from exc
-            interpolator = RegularGridInterpolator(
+            interpolator_cls = _require_scipy_interpolator(
+                "Radar-grid interpolation requires SnowIn's optional "
+                "'geometry' extra (scipy)"
+            )
+            interpolator = interpolator_cls(
                 (sorted_height, sorted_y, sorted_x),
                 values,
                 bounds_error=False,
@@ -963,14 +958,11 @@ def interpolate_radar_grid_to_dem(
             raise ValueError(
                 f"target grid extends outside 2-D radar-grid {screen.name or 'screen'}"
             )
-        try:
-            from scipy.interpolate import RegularGridInterpolator
-        except ImportError as exc:
-            raise ImportError(
-                "Radar-grid interpolation requires SnowIn's optional "
-                "'geometry' extra (scipy)"
-            ) from exc
-        interpolator = RegularGridInterpolator(
+        interpolator_cls = _require_scipy_interpolator(
+            "Radar-grid interpolation requires SnowIn's optional "
+            "'geometry' extra (scipy)"
+        )
+        interpolator = interpolator_cls(
             (sorted_y, sorted_x),
             values,
             bounds_error=False,

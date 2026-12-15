@@ -5,7 +5,7 @@ Canonical phase is `phi_reference - phi_secondary` in radians. dSWE is
 than reference. Schema 0.2 is a breaking scientific contract change within the
 unreleased 0.1.0 API; public function names are retained. Pin the reviewed commit,
 not just the package version. The old reader negated delivered NISAR phase; the
-new reader preserves it. All three retrieval equations keep their coefficients.
+new reader preserves it. All retrieval equations keep their coefficients.
 
 ## Fresh ingestion and removal of compensation
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from numbers import Real
 from typing import Literal
 
 import xarray as xr
@@ -129,7 +128,7 @@ def validate_inputs(
 
 
 def validate_density(
-    like: xr.DataArray, snow_density_kg_m3: xr.DataArray | Real
+    like: xr.DataArray, snow_density_kg_m3: xr.DataArray | float
 ) -> xr.DataArray:
     """Return snow density in kg m-3 on the grid of ``like``."""
     if isinstance(snow_density_kg_m3, xr.DataArray):

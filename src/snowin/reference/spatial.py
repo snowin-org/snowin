@@ -63,7 +63,8 @@ def _transform_lonlat_to_pair_xy(
         return np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
     except ImportError as exc:
         raise ImportError(
-            "Projecting station (lon, lat) coordinates requires pyproj or rasterio"
+            "Projecting station (lon, lat) coordinates requires pyproj or rasterio; "
+            "install SnowIn with the 'geometry' extra"
         ) from exc
 
 

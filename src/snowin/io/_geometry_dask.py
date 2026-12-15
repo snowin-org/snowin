@@ -28,6 +28,19 @@ def _normalize_geometry_chunks(
     return tuple(min(value, size) for value, size in zip(chunks, shape))
 
 
+def _require_scipy_interpolator(
+    message: str = (
+        "Local-incidence and radar-grid geometry require SnowIn's optional "
+        "'geometry' extra (scipy)"
+    ),
+):
+    try:
+        from scipy.interpolate import RegularGridInterpolator
+    except ImportError as exc:
+        raise ImportError(message) from exc
+    return RegularGridInterpolator
+
+
 def _build_los_interpolators(
     sorted_height: np.ndarray,
     sorted_y: np.ndarray,
@@ -35,10 +48,10 @@ def _build_los_interpolators(
     arrays: tuple[np.ndarray, ...],
 ):
     """Build reusable SciPy interpolators inside one Dask graph task."""
-    from scipy.interpolate import RegularGridInterpolator
+    interpolator_cls = _require_scipy_interpolator()
 
     return tuple(
-        RegularGridInterpolator(
+        interpolator_cls(
             (sorted_height, sorted_y, sorted_x),
             values,
             bounds_error=False,
@@ -102,6 +115,9 @@ def _dask_incidence_array(
     arrays: tuple[np.ndarray, np.ndarray, np.ndarray],
 ):
     """Build a blockwise Dask incidence array with overlapped terrain normals."""
+    _require_scipy_interpolator(
+        "Local-incidence geometry requires SnowIn's optional 'geometry' extra (scipy)"
+    )
     try:
         import dask.array as da
         from dask import delayed
@@ -191,6 +207,9 @@ def _dask_scalar_3d_array(
     values: np.ndarray,
 ):
     """Build a chunked Dask array interpolating a 3-D radar grid onto a DEM."""
+    _require_scipy_interpolator(
+        "Radar-grid interpolation requires SnowIn's optional 'geometry' extra (scipy)"
+    )
     try:
         import dask.array as da
         from dask import delayed

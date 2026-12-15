@@ -206,7 +206,7 @@ scientific API distortions.
 
 Protect identity ingestion of signed NISAR phase, explicit opposite-convention
 conversion exactly once, and legacy-schema rejection. Independently evaluate
-all three dry-snow equations for positive, negative, and zero canonical phase,
+all four dry-snow equations for positive, negative, and zero canonical phase,
 including each supported Guneriussen permittivity model. Reference contributor
 phase and offsets must be radians in reference-minus-secondary convention.
 An end-to-end synthetic case must retain chronological edges and signed

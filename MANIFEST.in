@@ -1,5 +1,10 @@
+include CHANGELOG.md
 include CITATION.cff
+include CONTRIBUTING.md
+include docs/*.md
+include notebooks/03_nisar_pytools_search_and_snowin.ipynb
 include scripts/download_nisar_gunw.py
+include scripts/wheel_smoke.py
 graft tests
 prune tests/__pycache__
 prune tests/.pytest_cache

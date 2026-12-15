@@ -58,7 +58,7 @@ jobs:
       - name: Install earliest dependencies compatible with Python 3.12
         run: >-
           python -m pip install "numpy==1.26.4" "xarray==2024.1.1"
-          "pytest>=8" "hypothesis>=6.100" "dask[array]>=2024.1" "h5py>=3.10"
+          "pytest>=8" "hypothesis>=6.100" "dask[array]==2024.1.0" "h5py==3.10.0"
 
       - name: Install SnowIn without replacing pinned scientific dependencies
         run: python -m pip install --no-deps -e .
@@ -73,6 +73,11 @@ jobs:
           tests/test_reference_properties.py
           tests/test_temporal.py
           tests/test_temporal_properties.py
+          tests/test_support.py
+          tests/test_precision.py
+          tests/test_delivered_phase_contract.py
+          tests/test_step2_core_apis.py
+          tests/test_step3_corrections_and_referencing.py
           tests/test_scientific_integration.py
 
   quality:

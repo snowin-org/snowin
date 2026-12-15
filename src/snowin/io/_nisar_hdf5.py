@@ -69,7 +69,7 @@ def read_attrs_hdf5(nc_file: str | Path, dataset_path: str) -> dict[str, Any]:
 
 
 def _read_radar_los(gunw_file: Path) -> tuple[np.ndarray, ...]:
-    import h5py
+    h5py = _require_h5py()
 
     with h5py.File(gunw_file, "r") as h5:
         group = h5[RADAR_GRID_GROUP]
