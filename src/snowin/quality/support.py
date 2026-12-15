@@ -13,7 +13,9 @@ from .._validation import validate_matching_spatial_ref
 
 SUPPORT_CATEGORIES = (
     "product_valid",
+    "land_valid",
     "geometry_valid",
+    "connected_component_valid",
     "reference_supported",
     "pairwise_supported",
     "temporal_path_supported",

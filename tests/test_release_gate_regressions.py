@@ -473,5 +473,40 @@ def test_validation_wkt_crs_and_chained_close_callback():
     src.set_close(lambda: closed.append("src"))
     dst.set_close(lambda: closed.append("dst"))
     preserve_close_callback(src, dst)
+    # Closing dst releases dst's own handle but leaves shared src handle open
+    # until src also closes. Double-closing dst is idempotent.
     dst.close()
+    dst.close()
+    assert closed == ["dst"]
+    src.close()
+    src.close()
     assert closed == ["dst", "src"]
+
+    # Reverse close order: closing src first keeps shared handle open until dst closes.
+    closed_rev: list[str] = []
+    src2 = xr.Dataset({"v": ("x", [1.0])})
+    dst2 = xr.Dataset({"v": ("x", [1.0])})
+    src2.set_close(lambda: closed_rev.append("src"))
+    dst2.set_close(lambda: closed_rev.append("dst"))
+    preserve_close_callback(src2, dst2)
+    src2.close()
+    assert closed_rev == []
+    dst2.close()
+    assert closed_rev == ["dst", "src"]
+
+    # Garbage-collecting an unclosed parent releases its reference via weakref.finalize.
+    import gc
+
+    closed_gc: list[str] = []
+    child = xr.Dataset({"v": ("x", [1.0])})
+
+    def _derive_from_temporary() -> xr.Dataset:
+        temp = xr.Dataset({"v": ("x", [1.0])})
+        temp.set_close(lambda: closed_gc.append("temp"))
+        return preserve_close_callback(temp, child)
+
+    _derive_from_temporary()
+    gc.collect()
+    assert closed_gc == []
+    child.close()
+    assert closed_gc == ["temp"]

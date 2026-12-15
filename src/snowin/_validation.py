@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+import threading
+import weakref
+from collections.abc import Callable
 from importlib import import_module
 from numbers import Real
 from typing import Any
@@ -196,20 +199,96 @@ def validate_matching_spatial_ref(
         raise ValueError(f"{label} spatial_ref CRS metadata does not match")
 
 
+def _noop_close() -> None:
+    """No-op close callback for an already-closed shared handle."""
+
+
+class _SharedCloseHandle:
+    """Thread-safe, idempotent refcounted wrapper for a shared Dataset close handle."""
+
+    def __init__(self, close_fn: Callable[[], None]) -> None:
+        self._close_fn = close_fn
+        self._lock = threading.Lock()
+        self._refcount = 0
+        self._closed = False
+
+    def make_releaser(self) -> Callable[[], None]:
+        with self._lock:
+            if self._closed:
+                return _noop_close
+            self._refcount += 1
+        released = False
+
+        def _release() -> None:
+            nonlocal released
+            with self._lock:
+                if released:
+                    return
+                released = True
+                self._refcount -= 1
+                should_close = self._refcount == 0 and not self._closed
+                if should_close:
+                    self._closed = True
+            if should_close:
+                self._close_fn()
+
+        _release._snowin_close_handles = (self,)  # type: ignore[attr-defined]
+        return _release
+
+
+def _extract_close_handles(dataset: xr.Dataset) -> tuple[_SharedCloseHandle, ...]:
+    """Return refcounted close handles owned by ``dataset``, upgrading if raw."""
+    close_fn: Any = getattr(dataset, "_close", None)
+    if close_fn is None:
+        return ()
+    handles = getattr(close_fn, "_snowin_close_handles", None)
+    if handles is not None:
+        return tuple(handles)
+    handle = _SharedCloseHandle(close_fn)
+    releaser = handle.make_releaser()
+    dataset.set_close(releaser)
+    weakref.finalize(dataset, releaser)
+    return (handle,)
+
+
 def preserve_close_callback(source: xr.Dataset, target: xr.Dataset) -> xr.Dataset:
-    """Attach source's close callback to target without premature cleanup."""
-    close_fn: Any = getattr(source, "_close", None)
-    if close_fn is not None and target is not source:
-        existing: Any = getattr(target, "_close", None)
-        if existing is None:
-            target.set_close(close_fn)
-        elif existing is not close_fn:
+    """Share source's close callback with target using refcounted ownership.
 
-            def _chained_close() -> None:
-                try:
-                    existing()
-                finally:
-                    close_fn()
+    Closing one Dataset releases only its own reference; the underlying close
+    callback runs once the last live owner closes (or is garbage-collected),
+    so closing a derived Dataset never invalidates a lazy HDF5 handle still
+    referenced by its parent or sibling Dataset.
+    """
+    if target is source:
+        return target
+    src_handles = _extract_close_handles(source)
+    if not src_handles:
+        return target
+    dst_existing_handles = _extract_close_handles(target)
+    new_handles = tuple(h for h in src_handles if h not in dst_existing_handles)
+    if not new_handles:
+        return target
+    dst_existing_close: Any = getattr(target, "_close", None)
+    new_releasers = tuple(h.make_releaser() for h in new_handles)
+    for releaser in new_releasers:
+        weakref.finalize(target, releaser)
+    all_handles = (*dst_existing_handles, *new_handles)
 
-            target.set_close(_chained_close)
+    def _composite_close() -> None:
+        errors: list[BaseException] = []
+        if dst_existing_close is not None:
+            try:
+                dst_existing_close()
+            except BaseException as exc:
+                errors.append(exc)
+        for releaser in new_releasers:
+            try:
+                releaser()
+            except BaseException as exc:
+                errors.append(exc)
+        if errors:
+            raise errors[0]
+
+    _composite_close._snowin_close_handles = all_handles  # type: ignore[attr-defined]
+    target.set_close(_composite_close)
     return target
