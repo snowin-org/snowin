@@ -360,3 +360,115 @@ def test_explicit_schema_02_definition_preserves_signed_accumulation():
         == "secondary_minus_reference"
     )
     assert result.attrs["dswe_difference_definition"] == "secondary_minus_reference"
+
+
+@pytest.mark.parametrize("bad_value", [np.inf, -np.inf])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_accumulation_rejects_non_finite_dswe(bad_value, lazy):
+    edge = _edge(
+        [[0.05, bad_value], [0.01, np.nan]],
+        "2025-01-01T00:00:00Z",
+        "2025-01-13T00:00:00Z",
+    )
+    if lazy:
+        pytest.importorskip("dask.array")
+        edge["dswe"] = edge.dswe.chunk({"y": 1, "x": 1})
+        result = accumulate_dswe([edge])
+        assert result.cumulative_dswe.chunks is not None
+        with pytest.raises(ValueError, match="dswe values must be finite or NaN"):
+            result.cumulative_dswe.compute()
+    else:
+        with pytest.raises(ValueError, match="dswe values must be finite or NaN"):
+            accumulate_dswe([edge])
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_include_initial_epoch_masks_unsupported_edge0_pixels(lazy):
+    first = _edge(
+        [[0.05, np.nan], [0.02, 0.04]],
+        "2025-01-01T00:00:00Z",
+        "2025-01-13T00:00:00Z",
+        support=[[True, True], [False, True]],
+    )
+    second = _edge(
+        [[0.03, 0.01], [0.01, np.nan]],
+        "2025-01-13T00:00:00Z",
+        "2025-01-25T00:00:00Z",
+        support=[[True, True], [True, True]],
+    )
+    if lazy:
+        pytest.importorskip("dask.array")
+        first = first.chunk({"y": 1, "x": 1})
+        second = second.chunk({"y": 1, "x": 1})
+
+    result = accumulate_dswe([first, second], include_initial_epoch=True)
+    if lazy:
+        assert result.cumulative_dswe.chunks is not None
+        assert result.temporal_path_supported.chunks is not None
+        result = result.compute()
+
+    # Pixel (0, 0): supported on edge 0 & 1 -> [0.0, 0.05, 0.08]
+    # Pixel (0, 1): NaN on edge 0 -> [NaN, NaN, NaN] (never 0.0 / True at t0)
+    # Pixel (1, 0): pairwise_supported=False on edge 0 -> [NaN, NaN, NaN]
+    # Pixel (1, 1): supported on edge 0, NaN on edge 1 -> [0.0, 0.04, NaN]
+    np.testing.assert_allclose(
+        result.cumulative_dswe.values,
+        [
+            [[0.0, np.nan], [np.nan, 0.0]],
+            [[0.05, np.nan], [np.nan, 0.04]],
+            [[0.08, np.nan], [np.nan, np.nan]],
+        ],
+        rtol=2e-6,
+        equal_nan=True,
+    )
+    np.testing.assert_array_equal(
+        result.temporal_path_supported.values,
+        [
+            [[True, False], [False, True]],
+            [[True, False], [False, True]],
+            [[True, False], [False, False]],
+        ],
+    )
+
+
+def test_accumulation_drops_single_edge_attrs_from_cumulative_output():
+    first = _edge(
+        [[0.05, 0.01], [0.02, 0.03]],
+        "2025-01-01T00:00:00Z",
+        "2025-01-13T00:00:00Z",
+    )
+    second = _edge(
+        [[0.02, 0.01], [0.01, 0.02]],
+        "2025-01-13T00:00:00Z",
+        "2025-01-25T00:00:00Z",
+    )
+    single_edge_attrs = {
+        "reference_time": "2025-01-01T00:00:00Z",
+        "secondary_time": "2025-01-13T00:00:00Z",
+        "source_granule_id": "NISAR_L2_PR_GUNW_EDGE0",
+        "phase_reference_offset_rad": 0.42,
+        "reference_offset_rad": 0.42,
+        "phase_reference_method": "coherence_weighted_additive_offset",
+        "reference_status": "SUPPORTED",
+        "source_phase_variable": "phase_corrected",
+        "correction_layers_applied": True,
+        "correction_layers": '["ionosphere"]',
+        "correction_operations": '{"ionosphere": "subtract"}',
+        "correction_history": "[]",
+        "ramp_terms": '["constant", "x", "y"]',
+    }
+    first.dswe.attrs.update(
+        {
+            **single_edge_attrs,
+            "retrieval_method": "leinss",
+            "wavelength_m": 0.2384,
+            "grid_mapping": "spatial_ref",
+        }
+    )
+
+    result = accumulate_dswe([first, second])
+    for key in single_edge_attrs:
+        assert key not in result.cumulative_dswe.attrs
+    assert result.cumulative_dswe.attrs["retrieval_method"] == "leinss"
+    assert result.cumulative_dswe.attrs["wavelength_m"] == pytest.approx(0.2384)
+    assert result.cumulative_dswe.attrs["grid_mapping"] == "spatial_ref"

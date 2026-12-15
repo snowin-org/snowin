@@ -549,3 +549,127 @@ def test_guneriussen_lazy_invalid_values_fail_when_computed(
     )
     with pytest.raises(ValueError, match=message):
         result.compute()
+
+
+@pytest.mark.parametrize("model", ["guneriussen2001", "webb2021", "maetzler"])
+@pytest.mark.parametrize(
+    "density_kg_m3, theta_deg",
+    [
+        (0.01, 20.0),
+        (1.0, 35.0),
+        (10.0, 85.0),
+        (300.0, 89.0),
+        (550.0, 40.0),
+    ],
+)
+def test_guneriussen_rationalized_float32_accuracy_and_roundtrip(
+    model, density_kg_m3, theta_deg
+):
+    from snowin.snow import compute_guneriussen_phase
+
+    theta = math.radians(theta_deg)
+    rho_g = density_kg_m3 / 1000.0
+    if model == "guneriussen2001":
+        delta_eps = 1.6 * rho_g + 1.8 * rho_g**3
+    elif model == "webb2021":
+        delta_eps = 0.0014 * density_kg_m3 + 2.0e-7 * density_kg_m3**2
+    elif rho_g < 0.4:
+        delta_eps = 1.5995 * rho_g + 1.861 * rho_g**3
+    else:
+        u = (0.4759 / 0.917) * rho_g
+        delta_eps = u * (3.0 + u * (3.0 + u))
+
+    kappa = 2.0 * math.pi / WAVELENGTH_M
+    cos_t = math.cos(theta)
+    phase_per_dswe_f64 = (
+        2.0
+        * kappa
+        * (delta_eps / rho_g)
+        / (cos_t + math.sqrt(cos_t * cos_t + delta_eps))
+    )
+    true_dswe = 0.05
+    expected_phase = true_dswe * phase_per_dswe_f64
+
+    dswe_da = xr.DataArray(
+        true_dswe,
+        attrs={
+            "units": "m",
+            "dswe_difference_definition": "secondary_minus_reference",
+        },
+    )
+    _, incidence = _inputs(phase_values=0.0, incidence_values=theta)
+
+    modeled_phase = compute_guneriussen_phase(
+        dswe_da,
+        incidence,
+        snow_density_kg_m3=density_kg_m3,
+        wavelength_m=WAVELENGTH_M,
+        permittivity_model=model,
+    )
+    assert modeled_phase.dtype == np.float32
+    assert modeled_phase.item() == pytest.approx(expected_phase, rel=1e-5)
+
+    retrieved_dswe = compute_guneriussen_dswe(
+        modeled_phase,
+        incidence,
+        snow_density_kg_m3=density_kg_m3,
+        wavelength_m=WAVELENGTH_M,
+        permittivity_model=model,
+    )
+    assert retrieved_dswe.dtype == np.float32
+    assert retrieved_dswe.item() == pytest.approx(true_dswe, rel=1e-5)
+
+
+def test_switching_models_does_not_leak_prior_model_attrs():
+    from snowin.snow import (
+        compute_guneriussen_phase,
+        compute_oveisgharan_2026_dswe,
+        compute_oveisgharan_phase,
+    )
+
+    _, incidence = _inputs()
+    dswe_in = xr.DataArray(
+        0.04,
+        attrs={
+            "units": "m",
+            "dswe_difference_definition": "secondary_minus_reference",
+            "source_product": "synthetic-test",
+        },
+    )
+    gun_phase = compute_guneriussen_phase(
+        dswe_in,
+        incidence,
+        snow_density_kg_m3=300.0,
+        wavelength_m=WAVELENGTH_M,
+        permittivity_model="webb2021",
+    )
+    assert gun_phase.attrs["permittivity_model"] == "webb2021"
+    assert gun_phase.attrs["snow_density_kg_m3"] == 300.0
+
+    leinss_dswe = compute_leinss_dswe(gun_phase, incidence, wavelength_m=WAVELENGTH_M)
+    assert leinss_dswe.attrs["retrieval_method"] == "leinss"
+    assert leinss_dswe.attrs["alpha"] == 1.0
+    assert leinss_dswe.attrs["source_product"] == "synthetic-test"
+    for leaked in (
+        "permittivity_model",
+        "snow_density_kg_m3",
+        "snow_density_source",
+        "snow_density_units",
+        "water_density_kg_m3",
+        "a_theta_coefficients",
+    ):
+        assert leaked not in leinss_dswe.attrs
+
+    ov24_phase = compute_oveisgharan_phase(
+        leinss_dswe, incidence, wavelength_m=WAVELENGTH_M
+    )
+    assert "alpha" not in ov24_phase.attrs
+    assert "snow_path_constant" not in ov24_phase.attrs
+    assert ov24_phase.attrs["retrieval_method"] == "oveisgharan"
+
+    ov26_dswe = compute_oveisgharan_2026_dswe(
+        ov24_phase, incidence, wavelength_m=WAVELENGTH_M
+    )
+    assert ov26_dswe.attrs["retrieval_method"] == "oveisgharan_2026"
+    assert ov26_dswe.attrs["a_theta_coefficients"] == [-0.3385, 0.0486, -0.8647]
+    assert ov26_dswe.attrs["source_product"] == "synthetic-test"

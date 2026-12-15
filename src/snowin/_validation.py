@@ -44,6 +44,21 @@ def validate_positive_scalar(name: str, value: object) -> float:
     return result
 
 
+def _has_out_of_range(
+    values: np.ndarray,
+    *,
+    lower_bound: float | None,
+    lower_inclusive: bool,
+    upper_exclusive: float | None,
+) -> bool:
+    invalid = ~np.isnan(values) & ~np.isfinite(values)
+    if lower_bound is not None:
+        invalid |= values < lower_bound if lower_inclusive else values <= lower_bound
+    if upper_exclusive is not None:
+        invalid |= values >= upper_exclusive
+    return bool(np.any(invalid))
+
+
 def _check_value_range_block(
     data: np.ndarray,
     *,
@@ -52,16 +67,27 @@ def _check_value_range_block(
     upper_exclusive: float | None,
     message: str,
 ) -> np.ndarray:
-    # Check the supplied domain before rounding to canonical science precision.
+    # Check bounds both before and after casting to Float32 so inputs that
+    # overflow to +/-Inf, underflow to 0, or round up to an exclusive upper
+    # bound (e.g., pi/2 or 917 kg m-3) in Float32 are rejected consistently.
     values = np.asarray(data)
-    invalid = ~np.isnan(values) & ~np.isfinite(values)
-    if lower_bound is not None:
-        invalid |= values < lower_bound if lower_inclusive else values <= lower_bound
-    if upper_exclusive is not None:
-        invalid |= values >= upper_exclusive
-    if np.any(invalid):
+    if _has_out_of_range(
+        values,
+        lower_bound=lower_bound,
+        lower_inclusive=lower_inclusive,
+        upper_exclusive=upper_exclusive,
+    ):
         raise ValueError(message)
-    return values.astype(SCIENCE_FLOAT_DTYPE, copy=False)
+    with np.errstate(over="ignore", under="ignore"):
+        casted = values.astype(SCIENCE_FLOAT_DTYPE, copy=False)
+    if _has_out_of_range(
+        casted.astype(np.float64, copy=False),
+        lower_bound=lower_bound,
+        lower_inclusive=lower_inclusive,
+        upper_exclusive=upper_exclusive,
+    ):
+        raise ValueError(message)
+    return casted
 
 
 def validate_value_range(

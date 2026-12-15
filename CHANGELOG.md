@@ -2,6 +2,26 @@
 
 ## 0.1.0 (unreleased)
 
+### Float32 conditioning, temporal accumulation guards, and worked notebooks
+
+- Re-check range bounds after casting to canonical `Float32` in
+  `validate_value_range` (and scalar `snow_density_kg_m3`), rejecting inputs
+  that overflow to `±Inf`, underflow to `0`, or round up to exclusive upper
+  bounds (`pi/2`, `917 kg m-3`) consistently across eager and Dask execution.
+- Rationalize the Guneriussen dry-snow refraction formula against `Float32`
+  catastrophic cancellation at low snow density and steep incidence across all
+  three permittivity models (`guneriussen2001`, `webb2021`, `maetzler`), and
+  strip prior model-specific provenance attrs when chaining different retrieval
+  and forward phase models.
+- Reject `±Inf` values in `accumulate_dswe` (eager and lazy Dask), mask
+  `include_initial_epoch=True` initial-epoch outputs to edge-0 support instead
+  of emitting `0.0 m` / `True` over unsupported pixels, and drop single-edge
+  provenance attrs from cumulative dSWE outputs.
+- Update Notebooks 01 and 02 to compose named support masks and feed referenced
+  phase into `compute_leinss_dswe` and `accumulate_dswe` (demonstrating
+  `include_optional_support=True` and `include_terrain_geometry=True` on real
+  NISAR GUNW scenes).
+
 ### Referencing composition, validation consistency, and ramp conditioning
 
 - Add `phase_variable` and `output_variable` to `apply_reference_offset` and

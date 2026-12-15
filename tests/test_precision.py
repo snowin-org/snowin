@@ -536,3 +536,78 @@ def test_validation_checks_values_before_float32_rounding(lazy):
     else:
         with pytest.raises(ValueError, match="only 0, 1, or NaN"):
             build_support_dataset(known=support)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_validation_rejects_post_float32_overflow_underflow_and_roundup(lazy):
+    import warnings
+
+    phase_ok = _array([[0.5, 0.5], [0.5, 0.5]], lazy=lazy, attrs=PHASE_ATTRS)
+    angle_ok = _array(
+        [[ANGLE, ANGLE], [ANGLE, ANGLE]],
+        lazy=lazy,
+        attrs={"units": "rad", "incidence_angle_reference": "local"},
+    )
+
+    # Float64 phase overflowing to +Inf in Float32 must be rejected cleanly.
+    phase_huge = _array([[1e300, 0.5], [0.5, 0.5]], lazy=lazy, attrs=PHASE_ATTRS)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if lazy:
+            out = compute_leinss_dswe(phase_huge, angle_ok, wavelength_m=WAVELENGTH)
+            with pytest.raises(ValueError, match="phase values must be finite"):
+                out.compute()
+        else:
+            with pytest.raises(ValueError, match="phase values must be finite"):
+                compute_leinss_dswe(phase_huge, angle_ok, wavelength_m=WAVELENGTH)
+    assert not any(issubclass(w.category, RuntimeWarning) for w in caught)
+
+    # Float64 incidence rounding up to >= pi/2 in Float32 must be rejected.
+    angle_roundup = _array(
+        [[math.pi / 2.0 - 1e-9, ANGLE], [ANGLE, ANGLE]],
+        lazy=lazy,
+        attrs={"units": "rad", "incidence_angle_reference": "local"},
+    )
+    if lazy:
+        out = compute_leinss_dswe(phase_ok, angle_roundup, wavelength_m=WAVELENGTH)
+        with pytest.raises(ValueError, match="incidence_angle values must be in"):
+            out.compute()
+    else:
+        with pytest.raises(ValueError, match="incidence_angle values must be in"):
+            compute_leinss_dswe(phase_ok, angle_roundup, wavelength_m=WAVELENGTH)
+
+    # Float64 snow density underflowing to 0 or rounding up to 917 in Float32.
+    for bad_density in (1e-50, 917.0 - 1e-6):
+        with pytest.raises(ValueError, match="snow_density_kg_m3 values must be in"):
+            compute_guneriussen_dswe(
+                phase_ok,
+                angle_ok,
+                snow_density_kg_m3=bad_density,
+                wavelength_m=WAVELENGTH,
+            )
+        density_da = _array(
+            [[bad_density, 300.0], [300.0, 300.0]],
+            lazy=lazy,
+            attrs={"units": "kg m-3"},
+        )
+        if lazy:
+            out = compute_guneriussen_dswe(
+                phase_ok,
+                angle_ok,
+                snow_density_kg_m3=density_da,
+                wavelength_m=WAVELENGTH,
+            )
+            with pytest.raises(
+                ValueError, match="snow_density_kg_m3 values must be in"
+            ):
+                out.compute()
+        else:
+            with pytest.raises(
+                ValueError, match="snow_density_kg_m3 values must be in"
+            ):
+                compute_guneriussen_dswe(
+                    phase_ok,
+                    angle_ok,
+                    snow_density_kg_m3=density_da,
+                    wavelength_m=WAVELENGTH,
+                )

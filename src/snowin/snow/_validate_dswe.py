@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Literal
 
+import numpy as np
 import xarray as xr
 
 from .._phase_contract import DSWE_DEFINITION, require_canonical_phase
@@ -143,7 +144,14 @@ def validate_density(
         density_value = validate_positive_scalar(
             "snow_density_kg_m3", snow_density_kg_m3
         )
-        if density_value >= 917.0:
+        with np.errstate(over="ignore", under="ignore"):
+            density_f32 = float(SCIENCE_FLOAT_DTYPE.type(density_value))
+        if (
+            density_value >= 917.0
+            or not math.isfinite(density_f32)
+            or density_f32 <= 0.0
+            or density_f32 >= 917.0
+        ):
             raise ValueError("snow_density_kg_m3 values must be in (0, 917)")
         density = xr.full_like(like, density_value, dtype=SCIENCE_FLOAT_DTYPE)
 

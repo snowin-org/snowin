@@ -12,10 +12,27 @@ import xarray as xr
 from ._phase_contract import DSWE_DEFINITION
 from ._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from ._timestamps import parse_utc_timestamp
-from ._validation import validate_matching_spatial_ref
+from ._validation import validate_matching_spatial_ref, validate_value_range
 
 _TEMPORAL_EDGE = "reference_to_secondary"
 _SUPPORTED_DSWE_UNITS = {"m", "meter", "meters", "metre", "metres"}
+_SINGLE_EDGE_ATTRS = frozenset(
+    {
+        "reference_time",
+        "secondary_time",
+        "source_granule_id",
+        "phase_reference_offset_rad",
+        "reference_offset_rad",
+        "phase_reference_method",
+        "reference_status",
+        "source_phase_variable",
+        "correction_layers_applied",
+        "correction_layers",
+        "correction_operations",
+        "correction_history",
+        "ramp_terms",
+    }
+)
 
 
 def _parse_utc(value: object, name: str) -> datetime:
@@ -96,7 +113,11 @@ def _edge_data(edge: xr.Dataset, dswe_variable: str) -> xr.DataArray:
             f"{dswe_variable} uses phase definition {phase_definition!r}; expected "
             "the SnowIn convention 'reference_minus_secondary'"
         )
-    return as_science_float(dswe)
+    return validate_value_range(
+        dswe,
+        name=dswe_variable,
+        message=f"{dswe_variable} values must be finite or NaN",
+    )
 
 
 def _edge_support(edge: xr.Dataset, dswe: xr.DataArray) -> xr.DataArray:
@@ -201,10 +222,12 @@ def accumulate_dswe(
     time_strings = [str(record["secondary_time"]) for record in records]
     if include_initial_epoch:
         time_strings = [str(records[0]["reference_time"]), *time_strings]
-        zero_initial = xr.zeros_like(spatial_reference, dtype=SCIENCE_FLOAT_DTYPE)
-        true_initial = xr.ones_like(edge_support_values[0], dtype=bool)
+        initial_support = edge_support_values[0].copy(deep=False)
+        zero_initial = xr.zeros_like(
+            spatial_reference, dtype=SCIENCE_FLOAT_DTYPE
+        ).where(initial_support)
         edge_dswe_values = [zero_initial, *edge_dswe_values]
-        edge_support_values = [true_initial, *edge_support_values]
+        edge_support_values = [initial_support, *edge_support_values]
 
     times = np.array(
         [
@@ -227,7 +250,11 @@ def accumulate_dswe(
         .where(support_by_time)
         .rename("cumulative_dswe")
     )
-    cumulative_by_time.attrs = dict(first_dswe_attrs)
+    cumulative_by_time.attrs = {
+        key: value
+        for key, value in first_dswe_attrs.items()
+        if key not in _SINGLE_EDGE_ATTRS
+    }
     cumulative_by_time.attrs.update(
         {
             "units": "m",
