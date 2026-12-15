@@ -63,6 +63,7 @@ def test_real_gunw_geometry_requires_declared_datum_inputs():
                 result,
                 gunw,
                 dem=dem,
+                dem_source="cop30",
                 require_vertical_datum_match=True,
                 progress=False,
             )

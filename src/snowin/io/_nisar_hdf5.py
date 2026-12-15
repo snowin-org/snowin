@@ -68,6 +68,55 @@ def read_attrs_hdf5(nc_file: str | Path, dataset_path: str) -> dict[str, Any]:
         }
 
 
+def _dataset_fill_value(dataset: Any, h5py_module: Any) -> Any:
+    """Return an explicitly declared HDF5 fill value, or None if only default."""
+    if "_FillValue" in dataset.attrs:
+        raw_fill = np.asarray(dataset.attrs["_FillValue"])
+        return raw_fill.reshape(-1)[0] if raw_fill.size else None
+    try:
+        dcpl = dataset.id.get_create_plist()
+        user_defined = h5py_module.h5d.FILL_VALUE_USER_DEFINED
+        if dcpl.fill_value_defined() == user_defined:
+            return dataset.fillvalue
+    except Exception:
+        pass
+    return None
+
+
+def _read_masked_float(
+    dataset: Any,
+    h5py_module: Any,
+    *,
+    selection: Any = ...,
+    dtype: Any = float,
+) -> np.ndarray:
+    """Read an HDF5 numeric slice as float, replacing explicit fill values with NaN."""
+    raw = np.asarray(dataset[selection])
+    values = np.asarray(raw, dtype=dtype)
+    fill_value = _dataset_fill_value(dataset, h5py_module)
+    if fill_value is None:
+        return values
+    try:
+        float_fill = float(fill_value)
+    except (TypeError, ValueError):
+        return values
+    if not np.isfinite(float_fill):
+        return values
+    if raw.dtype.kind == "f":
+        with np.errstate(over="ignore", invalid="ignore"):
+            target_fill = raw.dtype.type(float_fill)
+        if not np.isfinite(target_fill):
+            return values
+        mask = raw == target_fill
+    else:
+        # Compare integer datasets without narrowing cast to avoid modulo wraparound.
+        mask = raw == fill_value
+    if np.any(mask):
+        values = values.copy()
+        values[mask] = np.nan
+    return values
+
+
 def _read_radar_los(gunw_file: Path) -> tuple[np.ndarray, ...]:
     h5py = _require_h5py()
 
@@ -90,13 +139,15 @@ def _read_radar_los(gunw_file: Path) -> tuple[np.ndarray, ...]:
         heights = np.asarray(group["heightAboveEllipsoid"][...], dtype=float)
         x_radar = np.asarray(group["xCoordinates"][...], dtype=float)
         y_radar = np.asarray(group["yCoordinates"][...], dtype=float)
-        los_x = np.asarray(group["losUnitVectorX"][...], dtype=float)
-        los_y = np.asarray(group["losUnitVectorY"][...], dtype=float)
+        los_x = _read_masked_float(group["losUnitVectorX"], h5py)
+        los_y = _read_masked_float(group["losUnitVectorY"], h5py)
         if "losUnitVectorZ" in group:
-            los_z = np.asarray(group["losUnitVectorZ"][...], dtype=float)
+            los_z = _read_masked_float(group["losUnitVectorZ"], h5py)
         else:
             horizontal_squared = los_x**2 + los_y**2
-            if np.any(horizontal_squared > 1.0 + 1e-6):
+            if np.any(
+                ~np.isnan(horizontal_squared) & (horizontal_squared > 1.0 + 1e-6)
+            ):
                 raise ValueError(
                     "GUNW is missing losUnitVectorZ and its X/Y vectors cannot "
                     "define a real unit-vector Z component"
@@ -130,7 +181,12 @@ def _read_radar_grid_incidence(
             )
         x = np.asarray(group["xCoordinates"][...], dtype=float)
         y = np.asarray(group["yCoordinates"][...], dtype=float)
-        values = np.asarray(source[radar_cube_index, ...], dtype=SCIENCE_FLOAT_DTYPE)
+        values = _read_masked_float(
+            source,
+            h5py,
+            selection=(radar_cube_index, ...),
+            dtype=SCIENCE_FLOAT_DTYPE,
+        )
         if values.shape != (y.size, x.size):
             raise ValueError(
                 "GUNW incidenceAngle plane shape does not match radar-grid coordinates"

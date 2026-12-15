@@ -2,6 +2,25 @@
 
 ## 0.1.0 (unreleased)
 
+### Vertical datums, raster/HDF5 fill values, and geometry validation
+
+- Resolve `compute_local_incidence` height reference from `dem_source` when a
+  DEM `DataArray` omits `attrs["height_reference"]`, eliminating contradictory
+  `dem_height_reference="ellipsoidal"` / `vertical_datum_status="mismatch_not_corrected"`
+  outputs.
+- Reject `vertical_correction_m` when paired with an ellipsoidal DEM
+  (`nisar_cop30`, `tandem30`, or `height_reference="ellipsoidal"`) instead of
+  silently double-applying geoid undulation.
+- Reject GeoTIFF DEMs whose compound vertical CRS (e.g., EGM2008, EGM96,
+  NAVD88) contradicts `dem_source`.
+- Decode GeoTIFF `nodata` and internal raster masks via `source.read(1, masked=True)`
+  before `float64` casting, mask normalized bilinear void-edge weights `< 0.5`,
+  and convert explicit HDF5 `_FillValue` / user-defined `fillvalue` entries to
+  `NaN` in `_read_radar_los` and `_read_radar_grid_incidence`.
+- Enforce DEM source/metadata, CRS, grid-alignment, and optional
+  `require_vertical_datum_match` validation consistently across
+  `apply_phase_corrections` and `interpolate_radar_grid_to_dem`.
+
 ### Packaging, typing, and documentation
 
 - Export `DensityPermittivityModel` from `snowin.snow` and annotate scalar

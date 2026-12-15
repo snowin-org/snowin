@@ -16,6 +16,7 @@ import numpy as np
 import xarray as xr
 
 from .._precision import SCIENCE_FLOAT_DTYPE
+from .._validation import resolve_epsg_code, validate_matching_spatial_ref
 from ._geometry_dask import (
     _dask_incidence_array,
     _dask_scalar_3d_array,
@@ -55,6 +56,14 @@ _DEM_SOURCE_METADATA: dict[DEMSource, dict[str, str]] = {
 }
 
 _METRE_UNITS = {"m", "meter", "meters", "metre", "metres"}
+_ELLIPSOIDAL_HEIGHT_REFERENCES = {
+    "ellipsoid",
+    "ellipsoidal",
+    "wgs84 ellipsoid",
+    "wgs84-g1150",
+    "wgs84 g1150",
+}
+_MIN_BILINEAR_WEIGHT = 0.5
 
 
 def _require_rasterio():
@@ -131,23 +140,43 @@ def _regular_axis_spacing(name: str, coordinate: np.ndarray) -> float:
     return spacing
 
 
-def _integer_epsg_code(value: object) -> int:
+def _integer_epsg_code(value: object, *, label: str = "DEM DataArray") -> int:
     if isinstance(value, (bool, np.bool_)):
-        raise ValueError("DEM DataArray epsg_code must be an integer EPSG code")
+        raise ValueError(f"{label} epsg_code must be an integer EPSG code")
     try:
         code = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            "DEM DataArray epsg_code must be an integer EPSG code"
-        ) from exc
+        raise ValueError(f"{label} epsg_code must be an integer EPSG code") from exc
     try:
         if float(value) != code or code <= 0:
-            raise ValueError("DEM DataArray epsg_code must be an integer EPSG code")
+            raise ValueError(f"{label} epsg_code must be an integer EPSG code")
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            "DEM DataArray epsg_code must be an integer EPSG code"
-        ) from exc
+        raise ValueError(f"{label} epsg_code must be an integer EPSG code") from exc
     return code
+
+
+def _resolve_dem_epsg(
+    dem: xr.DataArray, epsg_code: int | None, *, operation: str
+) -> int | None:
+    """Resolve DEM/target EPSG across attrs, spatial_ref coord, and explicit arg."""
+    declared_attr = dem.attrs.get("epsg_code")
+    attr_epsg = _integer_epsg_code(declared_attr) if declared_attr is not None else None
+    sr_epsg = resolve_epsg_code(dem.coords.get("spatial_ref"))
+    if attr_epsg is not None and sr_epsg is not None and attr_epsg != sr_epsg:
+        raise ValueError(
+            f"DEM DataArray epsg_code ({attr_epsg}) conflicts with "
+            f"DEM spatial_ref (EPSG:{sr_epsg})"
+        )
+    dem_epsg = attr_epsg if attr_epsg is not None else sr_epsg
+    target_epsg = (
+        _integer_epsg_code(epsg_code, label="target") if epsg_code is not None else None
+    )
+    if target_epsg is not None and dem_epsg is not None and dem_epsg != target_epsg:
+        raise ValueError(
+            "DEM DataArray epsg_code conflicts with the target epsg_code; "
+            f"reproject the DEM before {operation}"
+        )
+    return dem_epsg if dem_epsg is not None else target_epsg
 
 
 def _validate_dem_array_metadata(
@@ -193,6 +222,285 @@ def _validate_dem_array_metadata(
     if "epsg_code" in dem.attrs:
         _integer_epsg_code(dem.attrs["epsg_code"])
     return dict(dem.attrs)
+
+
+def _extract_wkt_node(wkt: str, tags: tuple[str, ...]) -> str | None:
+    """Return the first balanced ``TAG[...]`` block matching any tag, or None."""
+    upper = wkt.upper()
+    positions = [upper.find(tag) for tag in tags if upper.find(tag) >= 0]
+    if not positions:
+        return None
+    start = min(positions)
+    depth = 0
+    in_quotes = False
+    for idx in range(start, len(wkt)):
+        ch = wkt[idx]
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return wkt[start : idx + 1]
+    return wkt[start:]
+
+
+def _crs_to_wkt2(source_crs: object) -> str | None:
+    """Serialize a Rasterio/pyproj CRS to WKT2 (falling back to default WKT)."""
+    to_wkt = getattr(source_crs, "to_wkt", None)
+    if to_wkt is None:
+        return None
+    try:
+        from rasterio.enums import WktVersion
+
+        return str(to_wkt(version=WktVersion.WKT2_2019))
+    except Exception:
+        try:
+            return str(to_wkt())
+        except Exception:
+            return None
+
+
+def _validate_raster_vertical_crs(
+    source_crs: object, dem_source: DEMSource, *, label: str
+) -> None:
+    """Reject a GeoTIFF whose compound or 3-D vertical CRS contradicts dem_source."""
+    wkt = _crs_to_wkt2(source_crs)
+    if not wkt:
+        return
+    # For BOUNDCRS, inspect only SOURCECRS so TARGETCRS never leaks into datum checks.
+    scope = _extract_wkt_node(wkt, ("SOURCECRS[",)) or wkt
+    metadata = _DEM_SOURCE_METADATA[dem_source]
+    expected_ref = metadata["height_reference"]
+    expected_datum = _dem_metadata_key(metadata["vertical_datum"])
+
+    vert_node = _extract_wkt_node(scope, ("VERTCRS[", "VERTICALCRS[", "VERT_CS["))
+    if vert_node is not None:
+        normalized = _dem_metadata_key(vert_node)
+        if expected_ref == "ellipsoidal":
+            if "ellipsoid" not in normalized:
+                raise ValueError(
+                    f"{label} CRS declares a non-ellipsoidal vertical datum, "
+                    f"which conflicts with dem_source={dem_source!r} "
+                    f"({metadata['product']})"
+                )
+            return
+        if "ellipsoid" in normalized or expected_datum not in normalized:
+            raise ValueError(
+                f"{label} CRS declares a vertical datum that conflicts with "
+                f"dem_source={dem_source!r} ({metadata['vertical_datum']})"
+            )
+        return
+
+    # 3-D geographic/projected CRSs (e.g., EPSG:4979) encode ellipsoidal height axes.
+    if expected_ref == "orthometric" and "ellipsoidal height" in _dem_metadata_key(
+        scope
+    ):
+        raise ValueError(
+            f"{label} CRS declares 3-D ellipsoidal heights, which conflicts with "
+            f"dem_source={dem_source!r} ({metadata['vertical_datum']})"
+        )
+
+
+def _read_raster_band(path: str | Path, *, label: str):
+    """Read band 1 as float64 with nodata and raster masks converted to NaN."""
+    _require_rasterio()
+    import rasterio
+
+    with rasterio.open(Path(path).expanduser()) as source:
+        source_crs = source.crs
+        source_transform = source.transform
+        source_units = source.units[0] if source.units else None
+        _validate_dem_units(source_units, label=label, required=False)
+        if source_crs is None:
+            raise ValueError(f"{label} is missing its CRS")
+        raw = source.read(1, masked=True)
+        # Cast to float64 before filling so integer rasters (e.g., int16 SRTM) accept NaN.
+        values = np.ma.filled(raw.astype(float), np.nan)
+        nodata = source.nodata
+        if nodata is not None and np.isfinite(nodata):
+            raw_data = np.asarray(raw.data)
+            if raw_data.dtype.kind == "f":
+                with np.errstate(over="ignore"):
+                    native_nodata = raw_data.dtype.type(nodata)
+                if np.isfinite(native_nodata):
+                    values[raw_data == native_nodata] = np.nan
+            else:
+                values[raw_data == nodata] = np.nan
+    return values, source_crs, source_transform
+
+
+def _reproject_bilinear(
+    source_values: np.ndarray,
+    *,
+    source_transform,
+    source_crs,
+    x: np.ndarray,
+    y: np.ndarray,
+    epsg_code: int,
+    label: str,
+) -> np.ndarray:
+    """Bilinearly reproject a 2-D float array onto (y, x), masking sparse void edges."""
+    _require_rasterio()
+    from rasterio.crs import CRS
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    destination = np.full((y.size, x.size), np.nan, dtype=float)
+    valid_source = np.isfinite(source_values).astype(float)
+    source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
+    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
+    target_transform = _coordinate_transform(x, y)
+    target_crs = CRS.from_epsg(int(epsg_code))
+    weights = np.zeros_like(destination, dtype=float)
+    reproject(
+        source_filled,
+        destination,
+        src_transform=source_transform,
+        src_crs=source_crs,
+        dst_transform=target_transform,
+        dst_crs=target_crs,
+        resampling=Resampling.bilinear,
+    )
+    reproject(
+        valid_source,
+        weights,
+        src_transform=source_transform,
+        src_crs=source_crs,
+        dst_transform=target_transform,
+        dst_crs=target_crs,
+        resampling=Resampling.bilinear,
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        destination = destination / weights
+    # Require >= 50% valid bilinear support so void borders do not extrapolate shelves.
+    destination[weights < _MIN_BILINEAR_WEIGHT] = np.nan
+    destination = _apply_flips(destination, flip_y=flip_dst_y, flip_x=flip_dst_x)
+    if not np.isfinite(destination).any():
+        raise ValueError(f"{label} does not overlap the target grid")
+    return destination
+
+
+def _resolve_ellipsoidal_elevation(
+    dem: xr.DataArray,
+    *,
+    dem_source: DEMSource | None,
+    effective_epsg: int | None,
+    vertical_correction_m: xr.DataArray | str | Path | None,
+    require_vertical_datum_match: bool,
+    source_label: str,
+) -> tuple[np.ndarray, str, str, bool]:
+    """Validate vertical-datum consistency and return ellipsoidal elevation [m].
+
+    Returns ``(elevation, vertical_datum_status, vertical_correction_source,
+    correction_applied)``. Rejects applying ``vertical_correction_m`` to a DEM
+    already declared ellipsoidal to prevent double-adding geoid undulation.
+    """
+    raw_height_ref = dem.attrs.get("height_reference")
+    if raw_height_ref is None and dem_source is not None:
+        raw_height_ref = _DEM_SOURCE_METADATA[dem_source]["height_reference"]
+    if raw_height_ref is None:
+        attr_source = dem.attrs.get("dem_source")
+        if isinstance(attr_source, str) and attr_source in _DEM_SOURCE_METADATA:
+            raw_height_ref = _DEM_SOURCE_METADATA[attr_source]["height_reference"]
+        elif dem.attrs.get("vertical_datum") is not None:
+            raw_height_ref = dem.attrs["vertical_datum"]
+    dem_height_reference = _dem_metadata_key(raw_height_ref or "unknown")
+    is_ellipsoidal = dem_height_reference in _ELLIPSOIDAL_HEIGHT_REFERENCES
+
+    if vertical_correction_m is None:
+        if require_vertical_datum_match and not is_ellipsoidal:
+            raise ValueError(
+                f"{source_label} heights are not declared WGS84 ellipsoidal; provide "
+                "vertical_correction_m (geoid undulation added to orthometric height) "
+                "or disable require_vertical_datum_match for provisional geometry"
+            )
+        status = "matched" if is_ellipsoidal else "mismatch_not_corrected"
+        return np.asarray(dem.data, dtype=float), status, "none", False
+
+    if is_ellipsoidal:
+        raise ValueError(
+            f"{source_label} heights are already declared WGS84 ellipsoidal; "
+            "do not supply vertical_correction_m (would double-apply geoid undulation)"
+        )
+
+    dem_x = np.asarray(dem.coords["x"].data)
+    dem_y = np.asarray(dem.coords["y"].data)
+    if isinstance(vertical_correction_m, (str, Path)):
+        vertical_correction_m = _open_vertical_correction(
+            vertical_correction_m,
+            x=dem_x,
+            y=dem_y,
+            epsg_code=effective_epsg,
+        )
+    elif isinstance(vertical_correction_m, xr.DataArray):
+        corr_epsg_raw = vertical_correction_m.attrs.get("epsg_code")
+        needs_reproject = (
+            vertical_correction_m.dims == ("y", "x")
+            and corr_epsg_raw is not None
+            and (
+                vertical_correction_m.sizes != dem.sizes
+                or not np.array_equal(vertical_correction_m.coords["x"].data, dem_x)
+                or not np.array_equal(vertical_correction_m.coords["y"].data, dem_y)
+                or (
+                    effective_epsg is not None
+                    and _integer_epsg_code(
+                        corr_epsg_raw, label="vertical_correction_m DataArray"
+                    )
+                    != effective_epsg
+                )
+            )
+        )
+        if needs_reproject:
+            vertical_correction_m = _open_vertical_correction(
+                vertical_correction_m,
+                x=dem_x,
+                y=dem_y,
+                epsg_code=effective_epsg,
+            )
+    else:
+        raise TypeError("vertical_correction_m must be an xarray.DataArray or path")
+
+    if vertical_correction_m.dims != ("y", "x"):
+        raise ValueError("vertical_correction_m must use dimensions ('y', 'x')")
+    if vertical_correction_m.sizes != dem.sizes:
+        raise ValueError("vertical_correction_m must match the DEM grid")
+    # Compare raw 1-D coordinate arrays so scalar coords (e.g., spatial_ref) do not collide.
+    if not np.array_equal(vertical_correction_m.coords["x"].data, dem_x):
+        raise ValueError("vertical_correction_m x coordinates must match the DEM")
+    if not np.array_equal(vertical_correction_m.coords["y"].data, dem_y):
+        raise ValueError("vertical_correction_m y coordinates must match the DEM")
+    validate_matching_spatial_ref(
+        dem, vertical_correction_m, label="vertical_correction_m"
+    )
+    corr_sr_epsg = resolve_epsg_code(vertical_correction_m.coords.get("spatial_ref"))
+    if (
+        effective_epsg is not None
+        and corr_sr_epsg is not None
+        and corr_sr_epsg != effective_epsg
+    ):
+        raise ValueError(
+            f"vertical_correction_m CRS mismatch: EPSG:{corr_sr_epsg} != EPSG:{effective_epsg}"
+        )
+    _validate_dem_units(
+        vertical_correction_m.attrs.get("units"),
+        label="vertical_correction_m DataArray",
+        required=True,
+    )
+    elevation = np.asarray(dem.data, dtype=float) + np.asarray(
+        vertical_correction_m.data, dtype=float
+    )
+    correction_source = str(
+        vertical_correction_m.attrs.get("source", "supplied DataArray")
+    )
+    return (
+        elevation,
+        "corrected_with_supplied_geoid_undulation",
+        correction_source,
+        True,
+    )
 
 
 def _sorted_axis(
@@ -250,99 +558,26 @@ def compute_local_incidence(
     _progress("computing terrain-surface incidence from DEM and GUNW LOS", progress)
     source_label = _DEM_SOURCE_METADATA[dem_source]["label"]
     dem_metadata = _validate_dem_array_metadata(dem, dem_source)
-    declared_epsg = dem_metadata.get("epsg_code")
-    if (
-        epsg_code is not None
-        and declared_epsg is not None
-        and _integer_epsg_code(declared_epsg) != _integer_epsg_code(epsg_code)
-    ):
-        raise ValueError(
-            "DEM DataArray epsg_code conflicts with the target epsg_code; "
-            "reproject the DEM before local-incidence calculation"
-        )
-    effective_epsg = (
-        _integer_epsg_code(declared_epsg)
-        if declared_epsg is not None
-        else (_integer_epsg_code(epsg_code) if epsg_code is not None else None)
+    effective_epsg = _resolve_dem_epsg(
+        dem, epsg_code, operation="local-incidence calculation"
     )
     if effective_epsg is not None:
         _validate_projected_epsg(effective_epsg, label=source_label)
     if dem.dims != ("y", "x"):
         raise ValueError(f"{source_label} must use dimensions ('y', 'x')")
-    dem_height_reference = str(dem.attrs.get("height_reference", "unknown")).lower()
-    if vertical_correction_m is not None:
-        if isinstance(vertical_correction_m, (str, Path)):
-            vertical_correction_m = _open_vertical_correction(
-                vertical_correction_m,
-                x=np.asarray(dem.coords["x"].data),
-                y=np.asarray(dem.coords["y"].data),
-                epsg_code=effective_epsg,
-            )
-        elif isinstance(vertical_correction_m, xr.DataArray):
-            needs_reproject = (
-                vertical_correction_m.dims == ("y", "x")
-                and vertical_correction_m.attrs.get("epsg_code") is not None
-                and (
-                    vertical_correction_m.sizes != dem.sizes
-                    or not vertical_correction_m.coords["x"].equals(dem.coords["x"])
-                    or not vertical_correction_m.coords["y"].equals(dem.coords["y"])
-                    or (
-                        effective_epsg is not None
-                        and _integer_epsg_code(vertical_correction_m.attrs["epsg_code"])
-                        != effective_epsg
-                    )
-                )
-            )
-            if needs_reproject:
-                vertical_correction_m = _open_vertical_correction(
-                    vertical_correction_m,
-                    x=np.asarray(dem.coords["x"].data),
-                    y=np.asarray(dem.coords["y"].data),
-                    epsg_code=effective_epsg,
-                )
-    correction_applied = vertical_correction_m is not None
-    if (
-        require_vertical_datum_match
-        and not correction_applied
-        and dem_height_reference
-        not in {
-            "ellipsoid",
-            "ellipsoidal",
-            "wgs84 ellipsoid",
-        }
-    ):
-        raise ValueError(
-            f"{source_label} heights are not declared WGS84 ellipsoidal; provide "
-            "vertical_correction_m (geoid undulation added to orthometric height) "
-            "or disable require_vertical_datum_match for provisional geometry"
-        )
-    if vertical_correction_m is not None:
-        if not isinstance(vertical_correction_m, xr.DataArray):
-            raise TypeError("vertical_correction_m must be an xarray.DataArray")
-        if vertical_correction_m.dims != ("y", "x"):
-            raise ValueError("vertical_correction_m must use dimensions ('y', 'x')")
-        if vertical_correction_m.sizes != dem.sizes:
-            raise ValueError("vertical_correction_m must match the DEM grid")
-        if not vertical_correction_m.coords["x"].equals(dem.coords["x"]):
-            raise ValueError("vertical_correction_m x coordinates must match the DEM")
-        if not vertical_correction_m.coords["y"].equals(dem.coords["y"]):
-            raise ValueError("vertical_correction_m y coordinates must match the DEM")
-        _validate_dem_units(
-            vertical_correction_m.attrs.get("units"),
-            label="vertical_correction_m DataArray",
-            required=True,
-        )
-        elevation = np.asarray(dem.data, dtype=float) + np.asarray(
-            vertical_correction_m.data, dtype=float
-        )
-        vertical_datum_status = "corrected_with_supplied_geoid_undulation"
-    else:
-        elevation = np.asarray(dem.data, dtype=float)
-        vertical_datum_status = (
-            "matched"
-            if dem_height_reference in {"ellipsoid", "ellipsoidal", "wgs84 ellipsoid"}
-            else "mismatch_not_corrected"
-        )
+    (
+        elevation,
+        vertical_datum_status,
+        vertical_correction_source,
+        correction_applied,
+    ) = _resolve_ellipsoidal_elevation(
+        dem,
+        dem_source=dem_source,
+        effective_epsg=effective_epsg,
+        vertical_correction_m=vertical_correction_m,
+        require_vertical_datum_match=require_vertical_datum_match,
+        source_label=source_label,
+    )
     x_coordinate = np.asarray(dem.coords["x"].data)
     y_coordinate = np.asarray(dem.coords["y"].data)
     dx = _regular_axis_spacing("x", x_coordinate)
@@ -489,11 +724,7 @@ def compute_local_incidence(
                 if correction_applied
                 else "not applied"
             ),
-            "vertical_correction_source": (
-                vertical_correction_m.attrs.get("source", "supplied DataArray")
-                if correction_applied
-                else "none"
-            ),
+            "vertical_correction_source": vertical_correction_source,
             "dem_grid_alignment": dem.attrs.get("dem_grid_alignment", "unknown"),
             "dem_resampling_method": dem.attrs.get("dem_resampling_method", "none"),
             "definition": (
@@ -584,8 +815,11 @@ def _open_vertical_correction(
         correction_epsg = correction.attrs.get("epsg_code")
         if correction_epsg is None:
             raise ValueError("vertical_correction_m DataArray must declare epsg_code")
+        correction_epsg_int = _integer_epsg_code(
+            correction_epsg, label="vertical_correction_m DataArray"
+        )
         if (
-            int(correction_epsg) == int(epsg_code)
+            correction_epsg_int == int(epsg_code)
             and np.array_equal(correction.coords["x"].data, x)
             and np.array_equal(correction.coords["y"].data, y)
         ):
@@ -600,70 +834,28 @@ def _open_vertical_correction(
         _require_rasterio()
         from rasterio.crs import CRS
 
-        source_crs = CRS.from_epsg(_integer_epsg_code(correction_epsg))
+        source_crs = CRS.from_epsg(correction_epsg_int)
         source_transform = _coordinate_transform(source_x, source_y)
         source_label = "xarray.DataArray"
     else:
-        _require_rasterio()
-        import rasterio
-
-        with rasterio.open(Path(correction).expanduser()) as source:
-            source_values = source.read(1).astype(float)
-            source_crs = source.crs
-            source_transform = source.transform
-            source_nodata = source.nodata
-            source_units = source.units[0] if source.units else None
-            _validate_dem_units(
-                source_units,
-                label="vertical correction raster",
-                required=False,
-            )
-            if source_crs is None:
-                raise ValueError("vertical correction raster is missing its CRS")
-            if source_nodata is not None and np.isfinite(source_nodata):
-                source_values[source_values == source_nodata] = np.nan
+        source_values, source_crs, source_transform = _read_raster_band(
+            correction, label="vertical correction raster"
+        )
         source_label = str(Path(correction).expanduser().resolve())
 
     if epsg_code is None:
         raise ValueError(
             "DEM must declare epsg_code when loading a vertical correction"
         )
-    _require_rasterio()
-    import rasterio
-    from rasterio.crs import CRS
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
-
-    target = np.full((y.size, x.size), np.nan, dtype=float)
-    valid_source = np.isfinite(source_values).astype(float)
-    source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
-    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
-    target_transform = _coordinate_transform(x, y)
-    weights = np.zeros_like(target, dtype=float)
-    reproject(
-        source_filled,
-        target,
-        src_transform=source_transform,
-        src_crs=source_crs,
-        dst_transform=target_transform,
-        dst_crs=CRS.from_epsg(int(epsg_code)),
-        resampling=Resampling.bilinear,
+    target = _reproject_bilinear(
+        source_values,
+        source_transform=source_transform,
+        source_crs=source_crs,
+        x=x,
+        y=y,
+        epsg_code=int(epsg_code),
+        label="vertical correction raster",
     )
-    reproject(
-        valid_source,
-        weights,
-        src_transform=source_transform,
-        src_crs=source_crs,
-        dst_transform=target_transform,
-        dst_crs=CRS.from_epsg(int(epsg_code)),
-        resampling=Resampling.bilinear,
-    )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        target = target / weights
-    target[weights <= 0] = np.nan
-    target = _apply_flips(target, flip_y=flip_dst_y, flip_x=flip_dst_x)
-    if not np.isfinite(target).any():
-        raise ValueError("vertical correction raster does not overlap the DEM grid")
     return xr.DataArray(
         target,
         dims=("y", "x"),
@@ -724,31 +916,17 @@ def _open_dem(
         source_crs = dem_epsg
     else:
         source_attrs = {}
-        _require_rasterio()
-        import rasterio
-
-        with rasterio.open(Path(dem).expanduser()) as source:
-            source_values = source.read(1).astype(float)
-            source_x = None
-            source_y = None
-            source_crs = source.crs
-            source_transform = source.transform
-            source_nodata = source.nodata
-            source_units = source.units[0] if source.units else None
-            _validate_dem_units(
-                source_units,
-                label=f"{source_label} raster",
-                required=False,
-            )
-            if source_crs is None:
-                raise ValueError(f"{source_label} raster is missing its CRS")
-            if source_nodata is not None and np.isfinite(source_nodata):
-                source_values[source_values == source_nodata] = np.nan
+        source_values, source_crs, source_transform = _read_raster_band(
+            dem, label=f"{source_label} raster"
+        )
+        _validate_raster_vertical_crs(
+            source_crs, dem_source, label=f"{source_label} raster"
+        )
+        source_x = None
+        source_y = None
 
     _require_rasterio()
     from rasterio.crs import CRS
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
 
     if source_x is not None:
         flip_src_y, flip_src_x = _axis_flip_flags(source_x, source_y)
@@ -757,37 +935,15 @@ def _open_dem(
         )
         source_transform = _coordinate_transform(source_x, source_y)
         source_crs = CRS.from_epsg(int(source_crs))
-    destination = np.full((y.size, x.size), np.nan, dtype=float)
-    valid_source = np.isfinite(source_values).astype(float)
-    source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
-    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
-    target_transform = _coordinate_transform(x, y)
-    target_crs = CRS.from_epsg(epsg_code)
-    weights = np.zeros_like(destination, dtype=float)
-    reproject(
-        source_filled,
-        destination,
-        src_transform=source_transform,
-        src_crs=source_crs,
-        dst_transform=target_transform,
-        dst_crs=target_crs,
-        resampling=Resampling.bilinear,
+    destination = _reproject_bilinear(
+        source_values,
+        source_transform=source_transform,
+        source_crs=source_crs,
+        x=x,
+        y=y,
+        epsg_code=epsg_code,
+        label=source_label,
     )
-    reproject(
-        valid_source,
-        weights,
-        src_transform=source_transform,
-        src_crs=source_crs,
-        dst_transform=target_transform,
-        dst_crs=target_crs,
-        resampling=Resampling.bilinear,
-    )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        destination = destination / weights
-    destination[weights <= 0] = np.nan
-    destination = _apply_flips(destination, flip_y=flip_dst_y, flip_x=flip_dst_x)
-    if not np.isfinite(destination).any():
-        raise ValueError(f"{source_label} does not overlap the GUNW phase grid")
     source_epsg_code = (
         int(source_crs)
         if isinstance(source_crs, (int, np.integer))
@@ -824,6 +980,8 @@ def interpolate_radar_grid_to_dem(
     *,
     vertical_correction_m: xr.DataArray | str | Path | None = None,
     epsg_code: int | None = None,
+    dem_source: DEMSource | None = None,
+    require_vertical_datum_match: bool = False,
     geometry_chunks: int | tuple[int, int] | None = None,
     out_of_bounds: Literal["raise", "nan"] = "raise",
 ) -> xr.DataArray:
@@ -840,57 +998,48 @@ def interpolate_radar_grid_to_dem(
         raise TypeError("dem must be an xarray.DataArray")
     if dem.dims != ("y", "x"):
         raise ValueError("dem must use dimensions ('y', 'x')")
-    _validate_dem_units(dem.attrs.get("units"), label="DEM DataArray", required=True)
+    if screen.dims not in {
+        ("radar_height", "radar_y", "radar_x"),
+        ("radar_y", "radar_x"),
+    }:
+        raise ValueError(
+            "screen must use dimensions ('radar_height', 'radar_y', 'radar_x') "
+            f"or ('radar_y', 'radar_x'); got {screen.dims!r}"
+        )
+    if dem_source is not None:
+        dem_source = _validate_dem_source(dem_source)
+        _validate_dem_array_metadata(dem, dem_source)
+        source_label = _DEM_SOURCE_METADATA[dem_source]["label"]
+    else:
+        _validate_dem_units(
+            dem.attrs.get("units"), label="DEM DataArray", required=True
+        )
+        source_label = "DEM"
     if out_of_bounds not in {"raise", "nan"}:
         raise ValueError("out_of_bounds must be 'raise' or 'nan'")
 
-    declared_epsg = dem.attrs.get("epsg_code")
-    effective_epsg = (
-        _integer_epsg_code(declared_epsg)
-        if declared_epsg is not None
-        else (_integer_epsg_code(epsg_code) if epsg_code is not None else None)
+    validate_matching_spatial_ref(screen, dem, label="DEM")
+    effective_epsg = _resolve_dem_epsg(
+        dem, epsg_code, operation="radar-grid interpolation"
     )
-    if vertical_correction_m is not None:
-        if isinstance(vertical_correction_m, (str, Path)):
-            vertical_correction_m = _open_vertical_correction(
-                vertical_correction_m,
-                x=np.asarray(dem.coords["x"].data),
-                y=np.asarray(dem.coords["y"].data),
-                epsg_code=effective_epsg,
-            )
-        elif isinstance(vertical_correction_m, xr.DataArray):
-            if (
-                vertical_correction_m.dims == ("y", "x")
-                and vertical_correction_m.attrs.get("epsg_code") is not None
-                and (
-                    vertical_correction_m.sizes != dem.sizes
-                    or not vertical_correction_m.coords["x"].equals(dem.coords["x"])
-                    or not vertical_correction_m.coords["y"].equals(dem.coords["y"])
-                )
-            ):
-                vertical_correction_m = _open_vertical_correction(
-                    vertical_correction_m,
-                    x=np.asarray(dem.coords["x"].data),
-                    y=np.asarray(dem.coords["y"].data),
-                    epsg_code=effective_epsg,
-                )
-            _validate_dem_units(
-                vertical_correction_m.attrs.get("units"),
-                label="vertical_correction_m DataArray",
-                required=True,
-            )
-        else:
-            raise TypeError("vertical_correction_m must be an xarray.DataArray or path")
-        elevation = np.asarray(dem.data, dtype=float) + np.asarray(
-            vertical_correction_m.data, dtype=float
+    uses_height = screen.dims == ("radar_height", "radar_y", "radar_x")
+    if uses_height:
+        elevation, vertical_datum_status, _, _ = _resolve_ellipsoidal_elevation(
+            dem,
+            dem_source=dem_source,
+            effective_epsg=effective_epsg,
+            vertical_correction_m=vertical_correction_m,
+            require_vertical_datum_match=require_vertical_datum_match,
+            source_label=source_label,
         )
+        if not np.isfinite(elevation).any():
+            raise ValueError("DEM contains no finite elevation values")
     else:
         elevation = np.asarray(dem.data, dtype=float)
+        vertical_datum_status = "not_applicable"
 
     x = np.asarray(dem.coords["x"].data, dtype=float)
     y = np.asarray(dem.coords["y"].data, dtype=float)
-    if not np.isfinite(elevation).any():
-        raise ValueError("DEM contains no finite elevation values")
 
     if screen.dims == ("radar_height", "radar_y", "radar_x"):
         heights = np.asarray(screen.coords["radar_height"].data, dtype=float)
@@ -974,11 +1123,6 @@ def interpolate_radar_grid_to_dem(
             interpolator(points).reshape(elevation.shape).astype(SCIENCE_FLOAT_DTYPE)
         )
         execution = "eager"
-    else:
-        raise ValueError(
-            "screen must use dimensions ('radar_height', 'radar_y', 'radar_x') "
-            f"or ('radar_y', 'radar_x'); got {screen.dims!r}"
-        )
 
     attrs = dict(screen.attrs)
     attrs.update(
@@ -990,6 +1134,8 @@ def interpolate_radar_grid_to_dem(
             "grid_mapping": "spatial_ref",
         }
     )
+    if uses_height:
+        attrs["vertical_datum_status"] = vertical_datum_status
     return xr.DataArray(
         out_data,
         dims=("y", "x"),
