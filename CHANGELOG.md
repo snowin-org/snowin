@@ -2,6 +2,27 @@
 
 ## 0.1.0 (unreleased)
 
+### ENU terrain geometry, active layover, and radar-grid CRS
+
+- Transform projected-grid DEM gradients into local geographic ENU
+  (`losUnitVectorX/Y/Z` frame) via `rasterio.warp.transform`, correcting UTM
+  meridian convergence, Polar Stereographic (`EPSG:3413`) rotation/scale, and
+  anisotropic map projections, and reject projected CRSs with non-metre linear
+  units.
+- Mask active radar layover (`(u_E^2 + u_N^2)*n_U - u_U*(u_E*n_E + u_N*n_N) <= 0`
+  for non-nadir LOS) to `NaN` (`geometry_valid=False`), validate and renormalize
+  interpolated LOS vectors, and unify eager and blockwise-Dask local-incidence
+  execution behind a single numerical kernel.
+- Rename `compute_gunw_incidence` / `add_gunw_incidence` parameters from
+  `dem_vertical_correction_m` to `vertical_correction_m` and
+  `incidence_source="cop30_local"` to `"dem_local"`, and add opt-in
+  `include_terrain_geometry=True` on `add_gunw_incidence` to expose
+  `layover_mask` and `terrain_slope_cos`.
+- Default `incidence_source="product_ellipsoid"` to the `heightAboveEllipsoid`
+  plane closest to 0 m (instead of index `0` at `-500 m`), verify `radarGrid`
+  CRS against the target grid, and stop copying variable-level incidence attrs
+  onto `Dataset.attrs`.
+
 ### Vertical datums, raster/HDF5 fill values, and geometry validation
 
 - Resolve `compute_local_incidence` height reference from `dem_source` when a

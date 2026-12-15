@@ -90,11 +90,18 @@ product's native ellipsoid-normal `incidenceAngle` is a distinct opt-in
 geometry calculation and is not equivalent to terrain-local incidence. Local
 geometry reprojects raster DEM input to the phase grid when needed and linearly
 interpolates the LOS lookup; it records whether the DEM was already aligned or
-reprojected. Product ellipsoid incidence reads only `incidenceAngle`,
-`xCoordinates`, and `yCoordinates`, then records whether it was aligned or
-resampled to the phase grid and the selected `radar_cube_index`. Both return
-incidence on the exact phase grid. These are adapter operations; scientific
-functions do not align or resample their inputs. The adapter records
+reprojected. Product ellipsoid incidence reads `incidenceAngle`, `heightAboveEllipsoid`,
+`xCoordinates`, and `yCoordinates`, defaulting to the height plane closest to
+0 m above the ellipsoid when `radar_cube_index` is omitted, then records
+whether it was aligned or resampled to the phase grid and the selected
+`radar_cube_index`. Both verify that the `radarGrid` CRS matches the target
+grid when declared, and return incidence on the exact phase grid. Local
+incidence transforms projected-grid DEM gradients into the local geographic ENU
+frame of the GUNW LOS vectors and masks active radar layover, shadow, and
+grazing pixels to `NaN` (`geometry_valid=False`); callers may opt in to
+`include_terrain_geometry=True` on `add_gunw_incidence()` to also attach
+`layover_mask` and `terrain_slope_cos`. These are adapter operations;
+scientific functions do not align or resample their inputs. The adapter records
 DEM source, actual vertical datum, coordinate orientation, and source paths in
 Dataset metadata. It also records the GUNW ellipsoidal height reference. An
 already aligned DataArray is not described as resampled. With

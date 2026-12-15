@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .._precision import SCIENCE_FLOAT_DTYPE
+from .._validation import resolve_epsg_code
 
 RADAR_GRID_GROUP = "/science/LSAR/GUNW/metadata/radarGrid"
 IDENTIFICATION_GROUP = "/science/LSAR/identification"
@@ -117,11 +118,82 @@ def _read_masked_float(
     return values
 
 
-def _read_radar_los(gunw_file: Path) -> tuple[np.ndarray, ...]:
+def _positive_epsg(value: Any) -> int | None:
+    """Parse a positive integer EPSG code from an HDF5 scalar, or None."""
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        code = int(value)
+        if float(value) == code and code > 0:
+            return code
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None
+
+
+def _read_radar_grid_epsg(group: Any) -> int | None:
+    """Resolve an EPSG code from a GUNW ``radarGrid`` HDF5 group, if declared."""
+    proj_code: int | None = None
+    if "projection" in group:
+        proj_ds = group["projection"]
+        proj_attrs = {
+            key: decode_hdf5_scalar(val) for key, val in proj_ds.attrs.items()
+        }
+        proj_code = _positive_epsg(proj_attrs.get("epsg_code"))
+        if proj_code is None:
+            try:
+                scalar = decode_hdf5_scalar(proj_ds[()])
+            except Exception:
+                scalar = None
+            proj_code = _positive_epsg(scalar)
+        if proj_code is None:
+
+            class _AttrHolder:
+                def __init__(self, attrs: dict[str, Any]) -> None:
+                    self.attrs = attrs
+
+            proj_code = resolve_epsg_code(_AttrHolder(proj_attrs))
+
+    epsg_code: int | None = None
+    if "epsg" in group:
+        try:
+            epsg_code = _positive_epsg(decode_hdf5_scalar(group["epsg"][()]))
+        except Exception:
+            epsg_code = None
+
+    if proj_code is not None and epsg_code is not None and proj_code != epsg_code:
+        raise ValueError(
+            f"GUNW radarGrid projection (EPSG:{proj_code}) conflicts with "
+            f"radarGrid epsg (EPSG:{epsg_code})"
+        )
+    return proj_code if proj_code is not None else epsg_code
+
+
+def _validate_radar_grid_epsg(group: Any, expected_epsg: int | None) -> int | None:
+    """Reject a GUNW ``radarGrid`` CRS that disagrees with the target EPSG."""
+    radar_epsg = _read_radar_grid_epsg(group)
+    if (
+        expected_epsg is not None
+        and radar_epsg is not None
+        and radar_epsg != int(expected_epsg)
+    ):
+        raise ValueError(
+            f"GUNW radarGrid CRS (EPSG:{radar_epsg}) does not match target CRS "
+            f"(EPSG:{int(expected_epsg)})"
+        )
+    return radar_epsg
+
+
+def _read_radar_los(
+    gunw_file: Path,
+    *,
+    expected_epsg: int | None = None,
+) -> tuple[np.ndarray, ...]:
     h5py = _require_h5py()
 
     with h5py.File(gunw_file, "r") as h5:
         group = h5[RADAR_GRID_GROUP]
+        _validate_radar_grid_epsg(group, expected_epsg)
         required = (
             "heightAboveEllipsoid",
             "xCoordinates",
@@ -156,13 +228,17 @@ def _read_radar_los(gunw_file: Path) -> tuple[np.ndarray, ...]:
     return heights, x_radar, y_radar, los_x, los_y, los_z
 
 
-def _read_radar_grid_incidence(
-    gunw_file: str | Path, *, radar_cube_index: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Read one native ellipsoid-incidence plane and its projected grid."""
+def _read_radar_grid_incidence_plane(
+    gunw_file: str | Path,
+    *,
+    radar_cube_index: int | None = None,
+    expected_epsg: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], int, float | None]:
+    """Read one native ellipsoid-incidence plane, defaulting closest to 0 m."""
     h5py = _require_h5py()
     with h5py.File(gunw_file, "r") as h5:
         group = h5[RADAR_GRID_GROUP]
+        _validate_radar_grid_epsg(group, expected_epsg)
         if "incidenceAngle" not in group:
             raise ValueError(f"GUNW incidenceAngle is missing at {RADAR_GRID_GROUP}")
         source = group["incidenceAngle"]
@@ -170,10 +246,44 @@ def _read_radar_grid_incidence(
             raise ValueError(
                 f"incidenceAngle must be a height cube, got {source.shape}"
             )
-        if radar_cube_index < 0 or radar_cube_index >= source.shape[0]:
-            raise IndexError(
-                f"radar_cube_index={radar_cube_index} is outside the height cube"
+        heights: np.ndarray | None = None
+        if "heightAboveEllipsoid" in group:
+            raw_heights = _read_masked_float(group["heightAboveEllipsoid"], h5py)
+            if raw_heights.ndim != 1 or raw_heights.size != source.shape[0]:
+                raise ValueError(
+                    "GUNW heightAboveEllipsoid must be 1-D with length matching "
+                    f"incidenceAngle height axis ({source.shape[0]}); got shape "
+                    f"{raw_heights.shape}"
+                )
+            heights = raw_heights
+
+        if radar_cube_index is None:
+            if heights is not None:
+                if not np.isfinite(heights).any():
+                    raise ValueError(
+                        "GUNW heightAboveEllipsoid contains no finite values"
+                    )
+                resolved_index = int(np.nanargmin(np.abs(heights)))
+                height_m: float | None = float(heights[resolved_index])
+            else:
+                resolved_index = 0
+                height_m = None
+        else:
+            if isinstance(radar_cube_index, (bool, np.bool_)) or not isinstance(
+                radar_cube_index, (int, np.integer)
+            ):
+                raise TypeError("radar_cube_index must be an integer or None")
+            resolved_index = int(radar_cube_index)
+            if resolved_index < 0 or resolved_index >= source.shape[0]:
+                raise IndexError(
+                    f"radar_cube_index={resolved_index} is outside the height cube"
+                )
+            height_m = (
+                float(heights[resolved_index])
+                if heights is not None and np.isfinite(heights[resolved_index])
+                else None
             )
+
         if "xCoordinates" not in group or "yCoordinates" not in group:
             raise ValueError(
                 "GUNW radar grid is missing xCoordinates/yCoordinates at "
@@ -184,7 +294,7 @@ def _read_radar_grid_incidence(
         values = _read_masked_float(
             source,
             h5py,
-            selection=(radar_cube_index, ...),
+            selection=(resolved_index, ...),
             dtype=SCIENCE_FLOAT_DTYPE,
         )
         if values.shape != (y.size, x.size):
@@ -192,4 +302,19 @@ def _read_radar_grid_incidence(
                 "GUNW incidenceAngle plane shape does not match radar-grid coordinates"
             )
         attrs = {key: decode_hdf5_scalar(value) for key, value in source.attrs.items()}
+    return values, x, y, attrs, resolved_index, height_m
+
+
+def _read_radar_grid_incidence(
+    gunw_file: str | Path,
+    *,
+    radar_cube_index: int | None = None,
+    expected_epsg: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Read one native ellipsoid-incidence plane and its projected grid."""
+    values, x, y, attrs, _, _ = _read_radar_grid_incidence_plane(
+        gunw_file,
+        radar_cube_index=radar_cube_index,
+        expected_epsg=expected_epsg,
+    )
     return values, x, y, attrs
