@@ -127,41 +127,58 @@ def _oveisgharan_model(
     )
 
 
-def _snow_permittivity(
+_MODEL_SPECIFIC_ATTRS = frozenset(
+    {
+        "alpha",
+        "snow_path_constant",
+        "a_theta_coefficients",
+        "snow_density_source",
+        "snow_density_units",
+        "snow_density_kg_m3",
+        "water_density_kg_m3",
+        "permittivity_model",
+    }
+)
+
+
+def _snow_permittivity_excess_per_density(
     density: xr.DataArray,
     permittivity_model: DensityPermittivityModel,
-) -> tuple[xr.DataArray, str]:
-    """Return dry-snow relative permittivity from density [kg m-3] and its source."""
+) -> tuple[xr.DataArray, xr.DataArray, str]:
+    """Return ``(delta_eps / rho_g, delta_eps, reference)`` without cancellation.
+
+    Computing ``delta_eps = eps - 1`` and ``delta_eps / rho_g`` directly from
+    density ``rho_g = density / 1000`` avoids ``1 + delta_eps - 1`` and
+    ``cos(theta) - sqrt(cos(theta)^2 + delta_eps)`` cancellation in Float32.
+    """
     if permittivity_model not in {"guneriussen2001", "webb2021", "maetzler"}:
         raise ValueError(
             "permittivity_model must be 'guneriussen2001', 'webb2021', or 'maetzler'"
         )
     density_g_cm3 = density / _f32(1000.0)
     if permittivity_model == "guneriussen2001":
-        permittivity = (
-            _f32(1.0) + _f32(1.6) * density_g_cm3 + _f32(1.8) * density_g_cm3 ** _f32(3)
-        )
+        excess_per_rho = _f32(1.6) + _f32(1.8) * density_g_cm3 ** _f32(2)
         reference = "Mätzler (1996) and Wiesmann & Mätzler (1999) density relation"
     elif permittivity_model == "webb2021":
-        permittivity = (
-            _f32(1.0) + _f32(0.0014) * density + _f32(2.0e-7) * density ** _f32(2)
-        )
+        # 0.0014 * rho + 2e-7 * rho^2 = (1.4 + 0.2 * rho_g) * rho_g
+        excess_per_rho = _f32(1.4) + _f32(0.2) * density_g_cm3
         reference = "Webb et al. (2021), Eq. 5; corrected in 2022"
     else:
-        # Piecewise: polynomial below 0.4 g cm-3, mixing formula above
-        ice_fraction = density_g_cm3 / _f32(0.917)
-        permittivity = xr.where(
+        # Piecewise: polynomial below 0.4 g cm-3; expanded (1 + u)^3 - 1 above
+        # where u = (0.4759 / 0.917) * rho_g.
+        ice_scale = _f32(0.4759 / 0.917)
+        u = ice_scale * density_g_cm3
+        excess_per_rho = xr.where(
             density_g_cm3 < _f32(0.4),
-            _f32(1.0)
-            + _f32(1.5995) * density_g_cm3
-            + _f32(1.861) * density_g_cm3 ** _f32(3),
-            ((_f32(1.0) - ice_fraction) + _f32(1.4759) * ice_fraction) ** _f32(3),
+            _f32(1.5995) + _f32(1.861) * density_g_cm3 ** _f32(2),
+            ice_scale * (_f32(3.0) + u * (_f32(3.0) + u)),
         )
         reference = (
             "Mätzler (1987), piecewise model reproduced in "
             "Oveisgharan et al. (2024), Eq. 1"
         )
-    return permittivity, reference
+    delta_eps = excess_per_rho * density_g_cm3
+    return excess_per_rho, delta_eps, reference
 
 
 def _guneriussen_model(
@@ -171,16 +188,23 @@ def _guneriussen_model(
     snow_density_kg_m3: xr.DataArray | float,
     permittivity_model: DensityPermittivityModel,
 ) -> _Model:
-    # phase = -2 * kappa * (cos(theta) - sqrt(eps - sin^2(theta))) * snow_depth_change,
-    # and snow_depth_change = dSWE * (water density / snow density)
-    permittivity, permittivity_reference = _snow_permittivity(
-        density, permittivity_model
+    # Algebraically identical to:
+    #   phase = -2 * kappa * (cos(theta) - sqrt(eps - sin^2(theta))) * (1000/rho) * dSWE
+    # Rationalizing the conjugate eliminates catastrophic Float32 cancellation
+    # at low snow density or steep incidence:
+    #   -(cos(theta) - sqrt(cos^2(theta) + delta_eps)) / rho_g
+    #     = (delta_eps / rho_g) / (cos(theta) + sqrt(cos^2(theta) + delta_eps))
+    excess_per_rho, delta_eps, permittivity_reference = (
+        _snow_permittivity_excess_per_density(density, permittivity_model)
     )
-    theta = incidence_angle
-    refraction = np.cos(theta) - np.sqrt(permittivity - np.sin(theta) ** _f32(2))
+    cos_theta = np.cos(incidence_angle)
     kappa = _f32(2.0 * math.pi / wavelength_m)
-    depth_per_dswe = _f32(GUNERIUSSEN_WATER_DENSITY_KG_M3) / density
-    phase_per_dswe = _f32(-2.0) * kappa * refraction * depth_per_dswe
+    phase_per_dswe = (
+        _f32(2.0)
+        * kappa
+        * excess_per_rho
+        / (cos_theta + np.sqrt(cos_theta * cos_theta + delta_eps))
+    )
 
     attrs: dict[str, object] = {
         "snow_density_source": (
@@ -227,8 +251,12 @@ def _apply_model(
     else:
         output, equation = values * model.phase_per_dswe, model.phase_equation
     result = as_science_float(output).rename(to)
-    # Keep the input's attrs, then record the output quantity and model provenance
-    attrs = dict(values.attrs)
+    # Keep non-model attrs, drop prior model-specific attrs, then stamp provenance
+    attrs = {
+        key: value
+        for key, value in values.attrs.items()
+        if key not in _MODEL_SPECIFIC_ATTRS
+    }
     attrs.update(_OUTPUT_ATTRS[to])
     attrs.update(
         {
