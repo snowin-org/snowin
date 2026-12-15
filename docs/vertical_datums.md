@@ -37,9 +37,9 @@ Pass the prepared file or same-grid DataArray through dem. For example:
     )
 
 For orthometric input, provide an appropriate vertical correction through
-dem_vertical_correction_m. SnowIn applies h = H + N before LOS interpolation
+`vertical_correction_m`. SnowIn applies h = H + N before LOS interpolation
 and records the correction source in output metadata. Set
-require_vertical_datum_match=True to fail rather than proceed with unmatched
+`require_vertical_datum_match=True` to fail rather than proceed with unmatched
 vertical datums.
 
 The source label records the caller's DEM selection; it does not verify the

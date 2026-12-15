@@ -695,6 +695,179 @@ def test_nisar_adapter_chunked_geometry_is_lazy_and_matches_eager(tmp_path):
         chunked.close()
 
 
+def test_product_ellipsoid_defaults_to_zero_height_plane_and_verifies_radar_crs(
+    tmp_path,
+):
+    h5netcdf = pytest.importorskip("h5netcdf")
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "test_gunw_zero_plane.h5"
+    _write_synthetic_gunw(h5netcdf, path)
+
+    # Replace radarGrid height cube with [-500, 0, 500] and distinct planes (25, 35, 45 deg)
+    with h5py.File(path, "r+") as h5:
+        rg = h5["science/LSAR/GUNW/metadata/radarGrid"]
+        del rg["heightAboveEllipsoid"]
+        del rg["incidenceAngle"]
+        h_ds = rg.create_dataset(
+            "heightAboveEllipsoid", data=np.array([-500.0, 0.0, 500.0])
+        )
+        h_ds.make_scale("height")
+        inc_cube = np.empty((3, 2, 2), dtype=np.float32)
+        inc_cube[0] = 25.0
+        inc_cube[1] = 35.0
+        inc_cube[2] = 45.0
+        inc_ds = rg.create_dataset("incidenceAngle", data=inc_cube)
+        inc_ds.attrs["units"] = "degrees"
+        proj = rg.create_dataset("projection", data=np.uint32(32611))
+        proj.attrs["epsg_code"] = np.int64(32611)
+
+    pair = open_gunw(path, chunks=None, progress=False)
+    try:
+        # Default radar_cube_index=None must select index 1 (0 m => 35 deg), not index 0 (-500 m)
+        inc_default = compute_gunw_incidence(
+            path, pair, incidence_source="product_ellipsoid", progress=False
+        )
+        np.testing.assert_allclose(inc_default.values, np.deg2rad(35.0), atol=1e-6)
+        assert inc_default.attrs["incidence_angle_radar_cube_index"] == 1
+        assert inc_default.attrs["incidence_angle_height_above_ellipsoid_m"] == 0.0
+
+        # Explicit radar_cube_index=0 still selects plane 0 (-500 m => 25 deg)
+        inc_zero = compute_gunw_incidence(
+            path,
+            pair,
+            incidence_source="product_ellipsoid",
+            radar_cube_index=0,
+            progress=False,
+        )
+        np.testing.assert_allclose(inc_zero.values, np.deg2rad(25.0), atol=1e-6)
+        assert inc_zero.attrs["incidence_angle_radar_cube_index"] == 0
+        assert inc_zero.attrs["incidence_angle_height_above_ellipsoid_m"] == -500.0
+
+        # Reject mismatched radarGrid CRS on both product_ellipsoid and dem_local
+        bad_crs_path = tmp_path / "test_gunw_bad_radar_crs.h5"
+        _write_synthetic_gunw(h5netcdf, bad_crs_path)
+        with h5py.File(bad_crs_path, "r+") as h5:
+            rg = h5["science/LSAR/GUNW/metadata/radarGrid"]
+            proj = rg.create_dataset("projection", data=np.uint32(32613))
+            proj.attrs["epsg_code"] = np.int64(32613)
+        with pytest.raises(ValueError, match="radarGrid CRS"):
+            compute_gunw_incidence(
+                bad_crs_path, pair, incidence_source="product_ellipsoid", progress=False
+            )
+        with pytest.raises(ValueError, match="radarGrid CRS"):
+            compute_gunw_incidence(
+                bad_crs_path,
+                pair,
+                incidence_source="dem_local",
+                dem=_synthetic_dem(),
+                progress=False,
+            )
+    finally:
+        pair.close()
+
+
+def test_add_gunw_incidence_opt_in_terrain_geometry_and_no_attr_leaks(tmp_path):
+    pytest.importorskip("scipy")
+    pytest.importorskip("dask.array")
+    h5netcdf = pytest.importorskip("h5netcdf")
+    from snowin.io import attach_incidence
+
+    path = tmp_path / "test_gunw_optin_geom.h5"
+    _write_synthetic_gunw(h5netcdf, path)
+
+    eager = open_gunw(path, chunks=None, progress=False)
+    chunked = open_gunw(path, chunks=None, progress=False)
+    try:
+        # Old incidence_source name is removed pre-0.1
+        with pytest.raises(ValueError, match="dem_local"):
+            add_gunw_incidence(
+                eager,
+                path,
+                incidence_source="cop30_local",  # type: ignore[arg-type]
+                dem=_synthetic_dem(),
+                progress=False,
+            )
+        # include_terrain_geometry=True requires dem_local
+        with pytest.raises(ValueError, match="dem_local"):
+            add_gunw_incidence(
+                eager,
+                path,
+                incidence_source="product_ellipsoid",
+                include_terrain_geometry=True,
+                progress=False,
+            )
+
+        # Opt-in layover_mask and terrain_slope_cos (eager & Dask parity)
+        add_gunw_incidence(
+            eager,
+            path,
+            dem=_synthetic_dem(),
+            dem_source="nisar_cop30",
+            include_terrain_geometry=True,
+            progress=False,
+        )
+        add_gunw_incidence(
+            chunked,
+            path,
+            dem=_synthetic_dem(),
+            dem_source="nisar_cop30",
+            geometry_chunks=(1, 1),
+            include_terrain_geometry=True,
+            progress=False,
+        )
+        assert "layover_mask" in eager
+        assert "terrain_slope_cos" in eager
+        assert eager["layover_mask"].dtype == bool
+        assert eager["terrain_slope_cos"].dtype == np.float32
+        assert not eager["layover_mask"].values.any()
+        np.testing.assert_allclose(eager["terrain_slope_cos"].values, 1.0, atol=1e-6)
+        assert hasattr(chunked["layover_mask"].data, "chunks")
+        assert hasattr(chunked["terrain_slope_cos"].data, "chunks")
+        np.testing.assert_array_equal(
+            chunked["layover_mask"].compute().values, eager["layover_mask"].values
+        )
+        np.testing.assert_array_equal(
+            chunked["terrain_slope_cos"].compute().values,
+            eager["terrain_slope_cos"].values,
+        )
+
+        # Variable-level attrs must NOT leak onto Dataset.attrs
+        for leaked_key in (
+            "units",
+            "long_name",
+            "definition",
+            "grid_mapping",
+            "valid_min",
+            "valid_max",
+            "valid_max_exclusive",
+            "source_variable",
+            "source_units",
+        ):
+            assert leaked_key not in eager.attrs
+
+        # attach_incidence also avoids leaking variable-level attrs onto Dataset.attrs
+        raw_pair = open_gunw(path, chunks=None, progress=False)
+        try:
+            attached = attach_incidence(raw_pair, eager["incidence_angle"])
+            for leaked_key in (
+                "units",
+                "long_name",
+                "definition",
+                "grid_mapping",
+                "valid_min",
+                "valid_max",
+                "valid_max_exclusive",
+                "source_variable",
+                "source_units",
+            ):
+                assert leaked_key not in attached.attrs
+        finally:
+            raw_pair.close()
+    finally:
+        eager.close()
+        chunked.close()
+
+
 def _write_synthetic_gunw(
     h5netcdf,
     path,

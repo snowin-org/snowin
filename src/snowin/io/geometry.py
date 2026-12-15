@@ -18,7 +18,11 @@ import xarray as xr
 from .._precision import SCIENCE_FLOAT_DTYPE
 from .._validation import resolve_epsg_code, validate_matching_spatial_ref
 from ._geometry_dask import (
-    _dask_incidence_array,
+    _block_gradients,
+    _build_enu_jacobian,
+    _build_los_interpolators,
+    _compute_incidence_block,
+    _dask_incidence_outputs,
     _dask_scalar_3d_array,
     _normalize_geometry_chunks,
     _require_scipy_interpolator,
@@ -519,7 +523,35 @@ def _sorted_axis(
     raise ValueError("interpolation coordinates must be strictly monotonic")
 
 
-def compute_local_incidence(
+_LOS_UNIT_TOLERANCE = 1e-2
+
+
+def _validate_los_arrays(
+    los_x: np.ndarray, los_y: np.ndarray, los_z: np.ndarray
+) -> None:
+    """Reject infinite, non-unit, or downward-pointing LOS vectors."""
+    if np.isinf(los_x).any() or np.isinf(los_y).any() or np.isinf(los_z).any():
+        raise ValueError("LOS arrays must not contain infinite values")
+    finite = np.isfinite(los_x) & np.isfinite(los_y) & np.isfinite(los_z)
+    if not np.any(finite):
+        raise ValueError("LOS arrays contain no finite unit vectors")
+    lx = los_x[finite]
+    ly = los_y[finite]
+    lz = los_z[finite]
+    norms = np.sqrt(lx**2 + ly**2 + lz**2)
+    if np.any(np.abs(norms - 1.0) > _LOS_UNIT_TOLERANCE):
+        raise ValueError(
+            "LOS vectors must be unit vectors (magnitude within "
+            f"{_LOS_UNIT_TOLERANCE} of 1.0)"
+        )
+    if np.any(lz < 0.0):
+        raise ValueError(
+            "LOS vectors must point target-to-sensor with non-negative vertical "
+            "component (los_z >= 0)"
+        )
+
+
+def _compute_local_incidence_components(
     dem: xr.DataArray,
     los_x: np.ndarray,
     los_y: np.ndarray,
@@ -534,26 +566,10 @@ def compute_local_incidence(
     dem_source: DEMSource = "nisar_cop30",
     geometry_chunks: int | tuple[int, int] | None = None,
     out_of_bounds: Literal["raise", "nan"] = "raise",
+    include_terrain_geometry: bool = False,
     progress: bool = True,
-) -> xr.DataArray:
-    """Compute terrain-surface incidence from a named DEM and GUNW LOS.
-
-    The calculation is an independent xarray-facing reimplementation of the
-    verified Colorado method: a projected-metre DEM supplies a local surface
-    normal, and the GUNW target-to-sensor LOS vectors are interpolated through
-    their height/y/x lookup cube at each DEM surface elevation.  The returned
-    angle is in SnowIn's required radians and is explicitly local.
-
-    By default the DEM and LOS lookup are materialized and the result is eager,
-    because SciPy's regular-grid interpolation is the numerical primitive. If
-    ``geometry_chunks`` is supplied, SnowIn builds a prototype Dask graph that
-    interpolates one output chunk at a time and returns a Dask-backed angle.
-    The DEM, LOS lookup cube, and terrain normals are still loaded eagerly in
-    that prototype; this option is intended for benchmarking and validation,
-    not yet as a distributed geometry implementation. The DEM must declare
-    metre elevation units, and its projected x/y coordinates must be finite,
-    monotonic, and regularly spaced.
-    """
+) -> tuple[xr.DataArray, xr.DataArray | None, xr.DataArray | None]:
+    """Compute local incidence plus optional layover mask and terrain slope cosine."""
     dem_source = _validate_dem_source(dem_source)
     _progress("computing terrain-surface incidence from DEM and GUNW LOS", progress)
     source_label = _DEM_SOURCE_METADATA[dem_source]["label"]
@@ -596,6 +612,7 @@ def compute_local_incidence(
     expected_shape = (heights.size, y_radar.size, x_radar.size)
     if any(value.shape != expected_shape for value in arrays):
         raise ValueError(f"LOS arrays must all have shape {expected_shape}")
+    _validate_los_arrays(arrays[0], arrays[1], arrays[2])
 
     if out_of_bounds not in {"raise", "nan"}:
         raise ValueError("out_of_bounds must be 'raise' or 'nan'")
@@ -615,6 +632,16 @@ def compute_local_incidence(
             f"{source_label} surface or target grid extends outside the GUNW LOS lookup cube"
         )
 
+    if effective_epsg is not None:
+        _require_rasterio()
+        enu_jacobian = _build_enu_jacobian(
+            x, y, dx=dx, dy=dy, epsg_code=int(effective_epsg)
+        )
+        terrain_normal_frame = "local_geographic_enu"
+    else:
+        enu_jacobian = None
+        terrain_normal_frame = "projected_grid_assumed_enu"
+
     _progress("interpolating GUNW LOS vectors onto the DEM surface", progress)
     sorted_arrays = []
     for values in arrays:
@@ -625,44 +652,21 @@ def compute_local_incidence(
 
     if geometry_chunks is None:
         _progress("deriving terrain normals and incidence angles", progress)
-        dz_dy, dz_dx = np.gradient(elevation, dy, dx)
-        normal_x = -dz_dx
-        normal_y = -dz_dy
-        normal_z = np.ones_like(elevation)
-        magnitude = np.sqrt(normal_x**2 + normal_y**2 + normal_z**2)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            normal_x /= magnitude
-            normal_y /= magnitude
-            normal_z /= magnitude
-        interpolator_cls = _require_scipy_interpolator(
-            "Local-incidence geometry requires SnowIn's optional "
-            "'geometry' extra (scipy)"
+        interpolators = _build_los_interpolators(
+            sorted_height, sorted_y, sorted_x, tuple(sorted_arrays)
         )
-
-        yy, xx = np.meshgrid(y, x, indexing="ij")
-        points = np.column_stack((elevation.ravel(), yy.ravel(), xx.ravel()))
-        interpolated = []
-        for values in sorted_arrays:
-            interpolator = interpolator_cls(
-                (sorted_height, sorted_y, sorted_x),
-                values,
-                bounds_error=False,
-                fill_value=np.nan,
-            )
-            interpolated.append(interpolator(points).reshape(elevation.shape))
-        with np.errstate(invalid="ignore", divide="ignore"):
-            dot = np.clip(
-                interpolated[0] * normal_x
-                + interpolated[1] * normal_y
-                + interpolated[2] * normal_z,
-                -1.0,
-                1.0,
-            )
-            angle = np.where(dot > 0.0, np.arccos(dot), np.nan)
-        angle_f32 = angle.astype(SCIENCE_FLOAT_DTYPE)
-        angle_out = np.where(angle_f32 >= math.pi / 2.0, np.nan, angle_f32).astype(
-            SCIENCE_FLOAT_DTYPE
+        gradients = _block_gradients(elevation, dy=dy, dx=dx)
+        angle_out, layover_data, slope_cos_data = _compute_incidence_block(
+            elevation,
+            gradients,
+            y,
+            x,
+            enu_jacobian,
+            interpolators,
         )
+        if not include_terrain_geometry:
+            layover_data = None
+            slope_cos_data = None
         geometry_execution = "eager"
         geometry_chunk_metadata = "none"
     else:
@@ -673,7 +677,7 @@ def compute_local_incidence(
             f"building blockwise Dask incidence graph with chunks={chunk_shape}",
             progress,
         )
-        angle_out = _dask_incidence_array(
+        angle_out, layover_data, slope_cos_data = _dask_incidence_outputs(
             elevation,
             x,
             y,
@@ -684,14 +688,17 @@ def compute_local_incidence(
             sorted_y=sorted_y,
             sorted_x=sorted_x,
             arrays=tuple(sorted_arrays),  # type: ignore[arg-type]
+            enu_jacobian=enu_jacobian,
+            include_terrain_geometry=include_terrain_geometry,
         )
         geometry_execution = "dask_blockwise"
         geometry_chunk_metadata = f"{chunk_shape[0]},{chunk_shape[1]}"
 
+    coords = {"y": dem.coords["y"], "x": dem.coords["x"]}
     result = xr.DataArray(
         angle_out,
         dims=("y", "x"),
-        coords={"y": dem.coords["y"], "x": dem.coords["x"]},
+        coords=coords,
         name="incidence_angle",
         attrs={
             "units": "rad",
@@ -701,11 +708,13 @@ def compute_local_incidence(
             "valid_max": float(np.pi / 2.0),
             "valid_max_exclusive": True,
             "invalid_geometry_policy": (
-                "NaN where the target-to-sensor LOS has no positive projection "
-                "onto the local terrain normal"
+                "NaN for active radar layover, back-facing/shadow, grazing "
+                "(>= pi/2), or invalid LOS/DEM geometry"
             ),
             "los_vector_direction": "target_to_sensor",
             "los_interpolation_method": "linear",
+            "los_normalization": "renormalized to unit length after linear interpolation",
+            "terrain_normal_frame": terrain_normal_frame,
             "dem_source": dem_metadata.get("dem_source", dem_source),
             "dem_product": dem_metadata.get(
                 "dem_product", _DEM_SOURCE_METADATA[dem_source]["product"]
@@ -729,31 +738,152 @@ def compute_local_incidence(
             "dem_resampling_method": dem.attrs.get("dem_resampling_method", "none"),
             "definition": (
                 "angle between a target-to-sensor GUNW LOS vector and the "
-                "DEM-derived local terrain normal"
+                "DEM-derived local ENU terrain normal"
             ),
             "geometry_execution": geometry_execution,
             "geometry_chunks": geometry_chunk_metadata,
         },
     )
-    if epsg_code is not None:
-        result.attrs["epsg_code"] = int(epsg_code)
+    if effective_epsg is not None:
+        result.attrs["epsg_code"] = int(effective_epsg)
+
+    layover_da: xr.DataArray | None = None
+    slope_cos_da: xr.DataArray | None = None
+    if include_terrain_geometry:
+        layover_da = xr.DataArray(
+            layover_data,
+            dims=("y", "x"),
+            coords=coords,
+            name="layover_mask",
+            attrs={
+                "units": "1",
+                "long_name": "active radar layover mask",
+                "definition": (
+                    "True where non-nadir target-to-sensor LOS satisfies "
+                    "(u_E^2 + u_N^2)*n_U - u_U*(u_E*n_E + u_N*n_N) <= 0"
+                ),
+                "terrain_normal_frame": terrain_normal_frame,
+                "grid_mapping": "spatial_ref",
+            },
+        )
+        slope_cos_da = xr.DataArray(
+            slope_cos_data,
+            dims=("y", "x"),
+            coords=coords,
+            name="terrain_slope_cos",
+            attrs={
+                "units": "1",
+                "long_name": "cosine of terrain slope angle relative to local ellipsoid horizontal",
+                "definition": (
+                    "upward ENU component n_U = cos(beta) of the local terrain "
+                    "unit normal"
+                ),
+                "valid_min": 0.0,
+                "valid_max": 1.0,
+                "terrain_normal_frame": terrain_normal_frame,
+                "grid_mapping": "spatial_ref",
+            },
+        )
+    return result, layover_da, slope_cos_da
+
+
+def compute_local_incidence(
+    dem: xr.DataArray,
+    los_x: np.ndarray,
+    los_y: np.ndarray,
+    los_z: np.ndarray,
+    heights: np.ndarray,
+    x_radar: np.ndarray,
+    y_radar: np.ndarray,
+    *,
+    epsg_code: int | None = None,
+    vertical_correction_m: xr.DataArray | str | Path | None = None,
+    require_vertical_datum_match: bool = False,
+    dem_source: DEMSource = "nisar_cop30",
+    geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
+    progress: bool = True,
+) -> xr.DataArray:
+    """Compute terrain-surface incidence from a named DEM and GUNW LOS.
+
+    A projected-metre DEM supplies local geographic ENU surface normals
+    (accounting for map-projection convergence, scale distortion, and
+    ellipsoidal curvature when a projected EPSG is declared), and the GUNW
+    target-to-sensor LOS vectors are interpolated through their height/y/x
+    lookup cube at each DEM surface elevation and renormalized. Active radar
+    layover, back-facing/shadow, and grazing (>= pi/2) pixels are masked to
+    NaN. The returned angle is in SnowIn's required radians and is explicitly
+    local.
+
+    By default the DEM and LOS lookup are materialized and the result is eager,
+    because SciPy's regular-grid interpolation is the numerical primitive. If
+    ``geometry_chunks`` is supplied, SnowIn builds a prototype Dask graph that
+    interpolates one output chunk at a time and returns a Dask-backed angle.
+    The DEM must declare metre elevation units, and its projected x/y
+    coordinates must be finite, monotonic, and regularly spaced.
+    """
+    result, _, _ = _compute_local_incidence_components(
+        dem,
+        los_x,
+        los_y,
+        los_z,
+        heights,
+        x_radar,
+        y_radar,
+        epsg_code=epsg_code,
+        vertical_correction_m=vertical_correction_m,
+        require_vertical_datum_match=require_vertical_datum_match,
+        dem_source=dem_source,
+        geometry_chunks=geometry_chunks,
+        out_of_bounds=out_of_bounds,
+        include_terrain_geometry=False,
+        progress=progress,
+    )
     return result
 
 
 def _validate_projected_epsg(epsg_code: int, *, label: str) -> None:
-    """Reject geographic CRSs (degrees) when projected metre slopes are required."""
+    """Reject geographic CRSs (degrees) and non-metre projected CRSs."""
+    code = int(epsg_code)
     for module_name, attr_name in (("rasterio.crs", "CRS"), ("pyproj", "CRS")):
         try:
             module = import_module(module_name)
             crs_cls = getattr(module, attr_name)
-            crs = crs_cls.from_epsg(int(epsg_code))
-        except Exception:
+        except ImportError:
             continue
+        try:
+            crs = crs_cls.from_epsg(code)
+        except Exception as exc:
+            raise ValueError(f"{label} EPSG:{code} is not a valid CRS") from exc
         if not crs.is_projected:
             raise ValueError(
-                f"{label} EPSG:{int(epsg_code)} is not a projected CRS; "
+                f"{label} EPSG:{code} is not a projected CRS; "
                 "local-incidence terrain gradients require projected metre coordinates"
             )
+        if module_name == "rasterio.crs":
+            unit_name, factor = crs.linear_units_factor
+            if not math.isclose(float(factor), 1.0, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    f"{label} EPSG:{code} uses non-metre linear units "
+                    f"({unit_name!r}); local-incidence terrain gradients require "
+                    "projected metre coordinates"
+                )
+        else:
+            axes = getattr(crs, "axis_info", ())[:2]
+            if not axes or any(
+                not math.isclose(
+                    float(axis.unit_conversion_factor), 1.0, rel_tol=0.0, abs_tol=1e-9
+                )
+                for axis in axes
+            ):
+                unit_names = (
+                    ", ".join(repr(axis.unit_name) for axis in axes) or "unknown"
+                )
+                raise ValueError(
+                    f"{label} EPSG:{code} uses non-metre linear units "
+                    f"({unit_names}); local-incidence terrain gradients require "
+                    "projected metre coordinates"
+                )
         return
 
 

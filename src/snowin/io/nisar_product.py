@@ -26,7 +26,7 @@ from .._validation import (
 from ._nisar_hdf5 import (
     IDENTIFICATION_GROUP,
     RADAR_GRID_GROUP,
-    _read_radar_grid_incidence,
+    _read_radar_grid_incidence_plane,
     _read_radar_los,
     read_attrs_hdf5,
     read_scalar_hdf5,
@@ -34,10 +34,11 @@ from ._nisar_hdf5 import (
 from .geometry import (
     _DEM_SOURCE_METADATA,
     DEMSource,
+    _compute_local_incidence_components,
     _open_dem,
     _progress,
     _validate_dem_source,
-    compute_local_incidence,
+    _validate_projected_epsg,
 )
 from .phase_normalization import (
     NISAR_GUNW_PHASE_TRANSFORM,
@@ -55,6 +56,68 @@ _SPEED_OF_LIGHT_M_S = 299_792_458.0
 
 _KNOWN_SOURCE_ANGLE_UNITS = {"degree", "degrees", "deg"}
 _SUPPORTED_POLARIZATIONS = {"HH", "VV", "HV", "VH"}
+_INCIDENCE_VARIABLE_ONLY_ATTRS = frozenset(
+    {
+        "units",
+        "long_name",
+        "standard_name",
+        "description",
+        "definition",
+        "grid_mapping",
+        "valid_min",
+        "valid_max",
+        "valid_max_exclusive",
+        "valid_range",
+        "scale_factor",
+        "add_offset",
+        "coordinates",
+        "ancillary_variables",
+        "cell_methods",
+        "flag_values",
+        "flag_meanings",
+        "flag_masks",
+        "source_variable",
+        "source_units",
+        "_FillValue",
+        "missing_value",
+        "DIMENSION_LIST",
+        "DIMENSION_LABELS",
+        "CLASS",
+        "NAME",
+        "REFERENCE_LIST",
+    }
+)
+_PROTECTED_PAIR_DATASET_ATTRS = frozenset(
+    {
+        "snowin_schema_version",
+        "product_kind",
+        "reference_time",
+        "secondary_time",
+        "temporal_edge",
+        "phase_difference_definition",
+        "source_phase_difference_definition",
+        "phase_transform",
+        "wavelength_m",
+        "source_granule_id",
+        "source_dataset_paths",
+    }
+)
+
+
+def _dataset_incidence_attrs(
+    incidence_attrs: dict[str, Any], *, protect_pair_attrs: bool = False
+) -> dict[str, Any]:
+    """Filter variable-level CF/HDF5 attrs before updating Dataset.attrs."""
+    excluded = (
+        _INCIDENCE_VARIABLE_ONLY_ATTRS | _PROTECTED_PAIR_DATASET_ATTRS
+        if protect_pair_attrs
+        else _INCIDENCE_VARIABLE_ONLY_ATTRS
+    )
+    return {
+        key: value
+        for key, value in _serializable_attrs(incidence_attrs).items()
+        if key not in excluded
+    }
 
 
 def decode_gunw_wrs_mask(
@@ -510,32 +573,23 @@ def open_gunw(
     return result
 
 
-def compute_gunw_incidence(
+def _compute_gunw_incidence_components(
     gunw_file: str | Path,
     target: xr.Dataset,
     *,
     dem_source: DEMSource = "nisar_cop30",
     dem: str | Path | xr.DataArray | None = None,
-    dem_vertical_correction_m: xr.DataArray | str | Path | None = None,
+    vertical_correction_m: xr.DataArray | str | Path | None = None,
     require_vertical_datum_match: bool = False,
-    incidence_source: str = "cop30_local",
-    radar_cube_index: int = 0,
+    incidence_source: Literal["dem_local", "product_ellipsoid"] = "dem_local",
+    radar_cube_index: int | None = None,
     incidence_resampling: str = "linear",
     geometry_chunks: int | tuple[int, int] | None = None,
     out_of_bounds: Literal["raise", "nan"] = "raise",
+    include_terrain_geometry: bool = False,
     progress: bool = True,
-) -> xr.DataArray:
-    """Compute incidence for an explicit GUNW and an already-open target.
-
-    The explicit ``gunw_file`` requirement prevents geometry from being
-    inferred from, or silently substituted for, another product. For local
-    incidence, callers must supply a prepared DEM through ``dem``; SnowIn does
-    not acquire or cache ancillary elevation data. When ``target`` records a
-    ``source_granule_id``, SnowIn verifies it against the explicit GUNW before
-    reading geometry. The returned two-dimensional DataArray is aligned to
-    ``target.phase``; :func:`add_gunw_incidence` appends it to the target
-    Dataset.
-    """
+) -> tuple[xr.DataArray, xr.DataArray | None, xr.DataArray | None]:
+    """Compute GUNW incidence plus optional layover mask and slope cosine."""
     if not isinstance(target, xr.Dataset) or "phase" not in target:
         raise TypeError("target must be an xarray.Dataset containing 'phase'")
     _require_2d("phase", target["phase"])
@@ -555,11 +609,8 @@ def compute_gunw_incidence(
                 f"{gunw_granule_id!r} != {target_granule_id!r}"
             )
     dem_source = _validate_dem_source(dem_source)
-    vertical_correction_m = dem_vertical_correction_m
-    if incidence_source not in {"cop30_local", "product_ellipsoid"}:
-        raise ValueError(
-            "incidence_source must be 'cop30_local' or 'product_ellipsoid'"
-        )
+    if incidence_source not in {"dem_local", "product_ellipsoid"}:
+        raise ValueError("incidence_source must be 'dem_local' or 'product_ellipsoid'")
     if incidence_resampling not in {"linear", "nearest"}:
         raise ValueError("incidence_resampling must be 'linear' or 'nearest'")
     spatial_ref_var = (
@@ -573,9 +624,22 @@ def compute_gunw_incidence(
     if epsg_code is None:
         raise ValueError("target spatial_ref is missing epsg_code")
     if incidence_source == "product_ellipsoid":
+        if include_terrain_geometry:
+            raise ValueError(
+                "include_terrain_geometry=True requires incidence_source='dem_local'"
+            )
         _progress("opening GUNW ellipsoid incidence field", progress)
-        values, x_radar, y_radar, source_attrs = _read_radar_grid_incidence(
-            path, radar_cube_index=radar_cube_index
+        (
+            values,
+            x_radar,
+            y_radar,
+            source_attrs,
+            resolved_cube_index,
+            height_m,
+        ) = _read_radar_grid_incidence_plane(
+            path,
+            radar_cube_index=radar_cube_index,
+            expected_epsg=int(epsg_code),
         )
         source_incidence_units = source_attrs.get("units")
         if source_incidence_units is None:
@@ -601,6 +665,7 @@ def compute_gunw_incidence(
                 "incidence_angle_origin": "product_ellipsoid",
                 "source_units": source_incidence_units,
                 "source_variable": "incidenceAngle",
+                "grid_mapping": "spatial_ref",
             }
         )
         phase = target["phase"]
@@ -626,17 +691,20 @@ def compute_gunw_incidence(
                 "incidence_angle_resampling": (
                     "none" if already_aligned else incidence_resampling
                 ),
-                "incidence_angle_radar_cube_index": radar_cube_index,
+                "incidence_angle_radar_cube_index": resolved_cube_index,
             }
         )
+        if height_m is not None:
+            incidence.attrs["incidence_angle_height_above_ellipsoid_m"] = height_m
         incidence_f32 = as_science_float(incidence)
         incidence_f32 = incidence_f32.where(
             (incidence_f32 >= 0.0) & (incidence_f32 < math.pi / 2.0)
         )
         incidence_f32.attrs = dict(incidence.attrs)
-        return incidence_f32.rename("incidence_angle")
+        return incidence_f32.rename("incidence_angle"), None, None
 
     _progress("preparing DEM for local incidence", progress)
+    _validate_projected_epsg(int(epsg_code), label="target grid")
     target_x = np.asarray(target.coords["x"].data)
     target_y = np.asarray(target.coords["y"].data)
     if dem is None or (isinstance(dem, str) and dem == "auto"):
@@ -662,8 +730,10 @@ def compute_gunw_incidence(
         dem_source=dem_source,
     )
     _progress("reading GUNW radar-grid LOS vectors", progress)
-    heights, x_radar, y_radar, los_x, los_y, los_z = _read_radar_los(path)
-    incidence = compute_local_incidence(
+    heights, x_radar, y_radar, los_x, los_y, los_z = _read_radar_los(
+        path, expected_epsg=int(epsg_code)
+    )
+    incidence, layover_mask, terrain_slope_cos = _compute_local_incidence_components(
         dem_grid,
         los_x,
         los_y,
@@ -677,6 +747,7 @@ def compute_gunw_incidence(
         dem_source=dem_source,
         geometry_chunks=geometry_chunks,
         out_of_bounds=out_of_bounds,
+        include_terrain_geometry=include_terrain_geometry,
         progress=progress,
     )
     source_metadata = _DEM_SOURCE_METADATA[dem_source]
@@ -705,7 +776,7 @@ def compute_gunw_incidence(
                 "read from losUnitVectorZ when present; otherwise derived from "
                 "losUnitVectorX and losUnitVectorY"
             ),
-            "incidence_angle_algorithm": ("snowin.io.geometry.compute_local_incidence"),
+            "incidence_angle_algorithm": "snowin.io.geometry.compute_local_incidence",
             "incidence_angle_reference": "local",
             "gunw_height_reference": "WGS84 ellipsoid",
             "dem_source": dem_source,
@@ -730,14 +801,63 @@ def compute_gunw_incidence(
                 if incidence.attrs.get("dem_grid_alignment") == "already_aligned"
                 else "DEM bilinearly reprojected to the GUNW phase grid"
             ),
+            "grid_mapping": "spatial_ref",
         }
     )
-    return incidence.rename("incidence_angle")
+    return incidence.rename("incidence_angle"), layover_mask, terrain_slope_cos
+
+
+def compute_gunw_incidence(
+    gunw_file: str | Path,
+    target: xr.Dataset,
+    *,
+    dem_source: DEMSource = "nisar_cop30",
+    dem: str | Path | xr.DataArray | None = None,
+    vertical_correction_m: xr.DataArray | str | Path | None = None,
+    require_vertical_datum_match: bool = False,
+    incidence_source: Literal["dem_local", "product_ellipsoid"] = "dem_local",
+    radar_cube_index: int | None = None,
+    incidence_resampling: str = "linear",
+    geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
+    progress: bool = True,
+) -> xr.DataArray:
+    """Compute incidence for an explicit GUNW and an already-open target.
+
+    The explicit ``gunw_file`` requirement prevents geometry from being
+    inferred from, or silently substituted for, another product. For local
+    incidence (``incidence_source="dem_local"``), callers must supply a
+    prepared DEM through ``dem``; SnowIn does not acquire or cache ancillary
+    elevation data. For ``incidence_source="product_ellipsoid"``, omitting
+    ``radar_cube_index`` selects the ``heightAboveEllipsoid`` plane closest to
+    0 m. When ``target`` records a ``source_granule_id``, SnowIn verifies it
+    against the explicit GUNW before reading geometry. The returned
+    two-dimensional DataArray is aligned to ``target.phase``;
+    :func:`add_gunw_incidence` appends it to the target Dataset.
+    """
+    incidence, _, _ = _compute_gunw_incidence_components(
+        gunw_file,
+        target,
+        dem_source=dem_source,
+        dem=dem,
+        vertical_correction_m=vertical_correction_m,
+        require_vertical_datum_match=require_vertical_datum_match,
+        incidence_source=incidence_source,
+        radar_cube_index=radar_cube_index,
+        incidence_resampling=incidence_resampling,
+        geometry_chunks=geometry_chunks,
+        out_of_bounds=out_of_bounds,
+        include_terrain_geometry=False,
+        progress=progress,
+    )
+    return incidence
 
 
 def add_gunw_incidence(
     target: xr.Dataset,
     gunw_file: str | Path,
+    *,
+    include_terrain_geometry: bool = False,
     **kwargs: Any,
 ) -> xr.Dataset:
     """Compute incidence and append it to ``target`` in place.
@@ -745,10 +865,19 @@ def add_gunw_incidence(
     ``open_gunw`` attaches a close callback to its Dataset to retain ownership
     of the lazy NISAR file handle. Mutating that owner preserves the callback;
     callers should use the returned Dataset (which is the same object).
+
+    Set ``include_terrain_geometry=True`` (with ``incidence_source="dem_local"``)
+    to also attach ``layover_mask`` (boolean active radar layover indicator) and
+    ``terrain_slope_cos`` (upward ENU normal component ``cos(beta)``).
     """
     progress = kwargs.get("progress", True)
     _progress("starting explicit GUNW incidence calculation", progress)
-    incidence = compute_gunw_incidence(gunw_file, target, **kwargs)
+    incidence, layover_mask, terrain_slope_cos = _compute_gunw_incidence_components(
+        gunw_file,
+        target,
+        include_terrain_geometry=include_terrain_geometry,
+        **kwargs,
+    )
     _require_aligned(target["phase"], incidence)
     # Caller-created pairs follow the same precision contract as open_gunw.
     # Mutate the owner to preserve its lazy file-resource close callback.
@@ -768,15 +897,23 @@ def add_gunw_incidence(
         "incidence_angle_reference": incidence.attrs.get(
             "incidence_angle_reference", "unknown"
         ),
+        "grid_mapping": "spatial_ref",
     }
     target["geometry_valid"] = geometry_valid
+    if include_terrain_geometry:
+        assert layover_mask is not None
+        assert terrain_slope_cos is not None
+        _require_aligned(target["phase"], layover_mask)
+        _require_aligned(target["phase"], terrain_slope_cos)
+        target["layover_mask"] = layover_mask
+        target["terrain_slope_cos"] = terrain_slope_cos
+    else:
+        for stale_var in ("layover_mask", "terrain_slope_cos"):
+            if stale_var in target:
+                del target[stale_var]
     target.attrs["snowin_data_state"] = "retrieval_ready_pair"
     target.attrs.update(
-        {
-            key: value
-            for key, value in _serializable_attrs(incidence.attrs).items()
-            if key not in {"units", "long_name", "definition"}
-        }
+        _dataset_incidence_attrs(incidence.attrs, protect_pair_attrs=True)
     )
     target.attrs["incidence_angle_status"] = "computed"
     if incidence.attrs.get("incidence_angle_reference") == "local":
@@ -866,11 +1003,7 @@ def attach_incidence(
     result["geometry_valid"] = geometry_valid
     result.attrs = dict(pair.attrs)
     result.attrs.update(
-        {
-            key: value
-            for key, value in incidence_f32.attrs.items()
-            if key not in {"units", "long_name", "definition", "grid_mapping"}
-        }
+        _dataset_incidence_attrs(incidence_f32.attrs, protect_pair_attrs=True)
     )
     result.attrs["snowin_data_state"] = "retrieval_ready_pair"
     result.attrs["incidence_angle_status"] = "attached"

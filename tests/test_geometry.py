@@ -330,6 +330,7 @@ def test_open_dem_masks_internal_raster_mask_int16_nodata_and_sparse_void_edges(
 def test_sloped_dem_returns_known_incidence_angle():
     x = np.arange(3, dtype=float)
     dem = _dem(np.broadcast_to(0.1 * x, (3, 3)), x=x)
+    dem.attrs.pop("epsg_code")
     incidence = compute_local_incidence(
         dem,
         *_constant_los(0.0, (2, 3, 3)),
@@ -338,6 +339,7 @@ def test_sloped_dem_returns_known_incidence_angle():
         y_radar=np.arange(3, dtype=float),
     )
     np.testing.assert_allclose(incidence, np.arctan(0.1), atol=1e-6)
+    assert incidence.attrs["terrain_normal_frame"] == "projected_grid_assumed_enu"
 
 
 def test_back_facing_terrain_has_missing_incidence_support():
@@ -358,6 +360,7 @@ def test_larger_grid_geometry_is_finite_and_shape_preserving():
     y = np.arange(16, dtype=float)
     x = np.arange(20, dtype=float)
     dem = _dem(np.broadcast_to(0.02 * x[None, :], (y.size, x.size)), x=x, y=y)
+    dem.attrs.pop("epsg_code")
     incidence = compute_local_incidence(
         dem,
         *_constant_los(np.deg2rad(35.0), (3, y.size, x.size)),
@@ -706,6 +709,302 @@ def test_missing_xy_cannot_derive_los_z(tmp_path):
 
     with pytest.raises(ValueError, match="missing LOS datasets"):
         _read_radar_los(path)
+
+
+@pytest.mark.parametrize(
+    ("epsg_code", "x0", "y0"),
+    [
+        (32613, 319000.0, 4310000.0),  # UTM 13N Colorado (~-1.2 deg convergence)
+        (
+            3413,
+            -350000.0,
+            -1400000.0,
+        ),  # Polar Stereographic Greenland (large rot + scale)
+        (
+            3413,
+            200000.0,
+            1500000.0,
+        ),  # Polar Stereographic opposite quadrant (~135+ deg)
+        (5070, -1100000.0, 1800000.0),  # Non-conformal Conus Albers (anisotropic scale)
+    ],
+)
+@pytest.mark.parametrize("geometry_chunks", [None, (3, 3)])
+def test_projected_dem_normals_transform_to_local_geographic_enu(
+    epsg_code, x0, y0, geometry_chunks
+):
+    pytest.importorskip("rasterio")
+    pytest.importorskip("scipy")
+    if geometry_chunks is not None:
+        pytest.importorskip("dask.array")
+    from rasterio.crs import CRS
+    from rasterio.warp import transform
+
+    # Construct a true ENU-sloped surface (rising due East at s_E = 0.25, due North
+    # at s_N = -0.15) directly from WGS84 ECEF displacements so any projection
+    # rotation, scale factor, or anisotropy must be undone by the ENU Jacobian.
+    step = 30.0
+    x = x0 + np.arange(-2, 3, dtype=float) * step
+    y = y0 + np.arange(2, -3, -1, dtype=float) * step
+    xx, yy = np.meshgrid(x, y)
+    lon_deg, lat_deg = transform(
+        CRS.from_epsg(epsg_code), CRS.from_epsg(4326), xx.ravel(), yy.ravel()
+    )
+    lon = np.deg2rad(np.asarray(lon_deg, dtype=float)).reshape(xx.shape)
+    lat = np.deg2rad(np.asarray(lat_deg, dtype=float)).reshape(xx.shape)
+    lon0, lat0 = lon[2, 2], lat[2, 2]
+    a, f = 6_378_137.0, 1.0 / 298.257223563
+    e2 = f * (2.0 - f)
+    n_rad = a / np.sqrt(1.0 - e2 * np.sin(lat) ** 2)
+    h0 = 2500.0
+    ecef_x = (n_rad + h0) * np.cos(lat) * np.cos(lon)
+    ecef_y = (n_rad + h0) * np.cos(lat) * np.sin(lon)
+    ecef_z = (n_rad * (1.0 - e2) + h0) * np.sin(lat)
+    dx_e = ecef_x - ecef_x[2, 2]
+    dy_e = ecef_y - ecef_y[2, 2]
+    dz_e = ecef_z - ecef_z[2, 2]
+    east = -np.sin(lon0) * dx_e + np.cos(lon0) * dy_e
+    north = (
+        -np.sin(lat0) * np.cos(lon0) * dx_e
+        - np.sin(lat0) * np.sin(lon0) * dy_e
+        + np.cos(lat0) * dz_e
+    )
+
+    s_e, s_n = 0.25, -0.15
+    elev = h0 + s_e * east + s_n * north
+    dem = _dem(elev, x=x, y=y, attrs={"epsg_code": epsg_code})
+
+    # Constant ENU LOS (East-looking ascending geometry, 38 deg off-nadir, rotated azimuth)
+    u_e, u_n, u_u = 0.55, 0.25, np.sqrt(1.0 - 0.55**2 - 0.25**2)
+    shape = (2, y.size, x.size)
+    incidence = compute_local_incidence(
+        dem,
+        np.full(shape, u_e),
+        np.full(shape, u_n),
+        np.full(shape, u_u),
+        heights=np.array([2000.0, 3000.0]),
+        x_radar=x,
+        y_radar=y,
+        geometry_chunks=geometry_chunks,
+        progress=False,
+    )
+    vals = (
+        incidence.compute().values
+        if hasattr(incidence.data, "compute")
+        else incidence.values
+    )
+    n_true = np.array([-s_e, -s_n, 1.0])
+    n_true /= np.linalg.norm(n_true)
+    expected_center = np.arccos(u_e * n_true[0] + u_n * n_true[1] + u_u * n_true[2])
+    assert incidence.attrs["terrain_normal_frame"] == "local_geographic_enu"
+    np.testing.assert_allclose(vals[2, 2], expected_center, atol=2e-5)
+
+
+def test_subsampled_enu_jacobian_matches_eager_and_dask_on_large_grid():
+    pytest.importorskip("rasterio")
+    pytest.importorskip("scipy")
+    pytest.importorskip("dask.array")
+
+    ny, nx = 80, 72
+    x = 315000.0 + np.arange(nx, dtype=float) * 30.0
+    y = 4315000.0 - np.arange(ny, dtype=float) * 30.0
+    xx, yy = np.meshgrid(x - x[0], y - y[-1])
+    elev = 2800.0 + 0.12 * xx - 0.08 * yy
+    dem = _dem(elev, x=x, y=y, attrs={"epsg_code": 32613})
+    los = _constant_los(np.deg2rad(35.0), (2, 2, 2))
+    heights = np.array([2000.0, 4000.0])
+    x_r = np.array([x[0] - 10.0, x[-1] + 10.0])
+    y_r = np.array([y[-1] - 10.0, y[0] + 10.0])
+
+    eager = compute_local_incidence(
+        dem, *los, heights=heights, x_radar=x_r, y_radar=y_r, progress=False
+    )
+    chunked = compute_local_incidence(
+        dem,
+        *los,
+        heights=heights,
+        x_radar=x_r,
+        y_radar=y_r,
+        geometry_chunks=(25, 24),
+        progress=False,
+    )
+    np.testing.assert_array_equal(chunked.compute().values, eager.values)
+
+
+def test_non_metre_projected_crs_is_rejected():
+    pytest.importorskip("rasterio")
+    dem = _dem(np.full((3, 3), 100.0), attrs={"epsg_code": 2232})
+    with pytest.raises(ValueError, match="non-metre linear units"):
+        compute_local_incidence(
+            dem,
+            *_constant_los(np.deg2rad(30.0), (2, 3, 3)),
+            heights=np.array([0.0, 200.0]),
+            x_radar=np.arange(3.0),
+            y_radar=np.arange(3.0),
+            progress=False,
+        )
+
+
+@pytest.mark.parametrize("geometry_chunks", [None, (2, 2)])
+def test_active_layover_shadow_cross_range_and_nadir_geometry(geometry_chunks):
+    pytest.importorskip("scipy")
+    if geometry_chunks is not None:
+        pytest.importorskip("dask.array")
+    from snowin.io.geometry import _compute_local_incidence_components
+
+    x = np.arange(4, dtype=float) * 10.0
+    y = np.arange(4, dtype=float) * 10.0
+    heights = np.array([-500.0, 500.0])
+    theta_el = np.deg2rad(35.0)
+    los_east = _constant_los(
+        theta_el, (2, 4, 4)
+    )  # radar due East: u = (+sin35, 0, cos35)
+
+    def _run(elev, los):
+        dem = _dem(elev, x=x, y=y)
+        dem.attrs.pop("epsg_code")
+        inc, lay, scos = _compute_local_incidence_components(
+            dem,
+            *los,
+            heights=heights,
+            x_radar=x,
+            y_radar=y,
+            geometry_chunks=geometry_chunks,
+            include_terrain_geometry=True,
+            progress=False,
+        )
+        if geometry_chunks is not None:
+            inc, lay, scos = inc.compute(), lay.compute(), scos.compute()
+        return inc.values, lay.values, scos.values
+
+    # 1. Radar-facing foreshortened slope (25 deg < 35 deg): valid, NOT layover.
+    slope_25 = -np.tan(np.deg2rad(25.0))  # height decreases East => normal tilts East
+    inc_f, lay_f, scos_f = _run(np.broadcast_to(slope_25 * x, (4, 4)), los_east)
+    assert not lay_f.any()
+    np.testing.assert_allclose(inc_f, np.deg2rad(10.0), atol=1e-6)
+    np.testing.assert_allclose(scos_f, np.cos(np.deg2rad(25.0)), atol=1e-6)
+
+    # 2. Active layover slope (45 deg > 35 deg, where dot = cos(10 deg) > 0!):
+    # MUST be masked to NaN with layover_mask=True.
+    slope_45 = -np.tan(np.deg2rad(45.0))
+    inc_l, lay_l, scos_l = _run(np.broadcast_to(slope_45 * x, (4, 4)), los_east)
+    assert lay_l.all()
+    assert np.isnan(inc_l).all()
+    np.testing.assert_allclose(scos_l, np.cos(np.deg2rad(45.0)), atol=1e-6)
+
+    # 3. Critical layover (beta == theta_el == 35 deg): masked to NaN, layover=True.
+    slope_35 = -np.tan(theta_el)
+    inc_c, lay_c, _ = _run(np.broadcast_to(slope_35 * x, (4, 4)), los_east)
+    assert lay_c.all()
+    assert np.isnan(inc_c).all()
+
+    # 4. Back-facing radar shadow (slope 65 deg away from radar): NaN, layover=False.
+    slope_shadow = np.tan(np.deg2rad(65.0))
+    inc_s, lay_s, _ = _run(np.broadcast_to(slope_shadow * x, (4, 4)), los_east)
+    assert not lay_s.any()
+    assert np.isnan(inc_s).all()
+
+    # 5. Pure cross-range steep slope (50 deg North-South): valid, layover=False.
+    slope_cr = np.tan(np.deg2rad(50.0))
+    inc_cr, lay_cr, _ = _run(np.broadcast_to(slope_cr * y[:, None], (4, 4)), los_east)
+    assert not lay_cr.any()
+    expected_cr = np.arccos(np.cos(theta_el) * np.cos(np.deg2rad(50.0)))
+    np.testing.assert_allclose(inc_cr, expected_cr, atol=1e-6)
+
+    # 6. Nadir LOS on 45-deg slope: NOT layover, incidence == slope angle.
+    inc_n, lay_n, _ = _run(
+        np.broadcast_to(slope_45 * x, (4, 4)), _constant_los(0.0, (2, 4, 4))
+    )
+    assert not lay_n.any()
+    np.testing.assert_allclose(inc_n, np.deg2rad(45.0), atol=1e-6)
+
+
+def test_los_validation_and_post_interpolation_renormalization():
+    pytest.importorskip("scipy")
+    dem = _dem(np.full((3, 3), 100.0))
+    dem.attrs.pop("epsg_code")
+    heights = np.array([0.0, 200.0])
+    x = np.arange(3.0)
+    y = np.arange(3.0)
+
+    # Non-unit input LOS rejected
+    with pytest.raises(ValueError, match="unit vectors"):
+        compute_local_incidence(
+            dem,
+            np.full((2, 3, 3), 2.0),
+            np.zeros((2, 3, 3)),
+            np.full((2, 3, 3), 2.0),
+            heights=heights,
+            x_radar=x,
+            y_radar=y,
+            progress=False,
+        )
+
+    # Downward-pointing LOS (sensor-to-target sign error) rejected
+    with pytest.raises(ValueError, match="target-to-sensor"):
+        compute_local_incidence(
+            dem,
+            np.full((2, 3, 3), 0.6),
+            np.zeros((2, 3, 3)),
+            np.full((2, 3, 3), -0.8),
+            heights=heights,
+            x_radar=x,
+            y_radar=y,
+            progress=False,
+        )
+
+    # Infinite LOS rejected
+    bad_inf = np.full((2, 3, 3), 0.6)
+    bad_inf[0, 0, 0] = np.inf
+    with pytest.raises(ValueError, match="infinite"):
+        compute_local_incidence(
+            dem,
+            bad_inf,
+            np.zeros((2, 3, 3)),
+            np.full((2, 3, 3), 0.8),
+            heights=heights,
+            x_radar=x,
+            y_radar=y,
+            progress=False,
+        )
+
+    # Midpoint interpolation between two distinct unit vectors (20 deg and 60 deg):
+    # Linear midpoint vector is (sin20+sin60)/2, 0, (cos20+cos60)/2 with norm cos(20 deg) < 1;
+    # after renormalization the exact midpoint direction is 40 deg!
+    lx = np.empty((2, 3, 3))
+    ly = np.zeros((2, 3, 3))
+    lz = np.empty((2, 3, 3))
+    lx[0] = np.sin(np.deg2rad(20.0))
+    lz[0] = np.cos(np.deg2rad(20.0))
+    lx[1] = np.sin(np.deg2rad(60.0))
+    lz[1] = np.cos(np.deg2rad(60.0))
+    inc = compute_local_incidence(
+        dem, lx, ly, lz, heights=heights, x_radar=x, y_radar=y, progress=False
+    )
+    np.testing.assert_allclose(inc.values, np.deg2rad(40.0), atol=1e-6)
+
+
+def test_polar_singularity_does_not_poison_adjacent_valid_nodes():
+    pytest.importorskip("rasterio")
+    pytest.importorskip("scipy")
+    # 5x5 EPSG:3413 grid centered exactly on the North Pole (0, 0).
+    # Only the pole cell (2, 2) has undefined ENU azimuth; its 24 neighbors must remain finite.
+    coords = np.array([-60.0, -30.0, 0.0, 30.0, 60.0])
+    dem = _dem(
+        np.full((5, 5), 100.0), x=coords, y=coords[::-1], attrs={"epsg_code": 3413}
+    )
+    inc = compute_local_incidence(
+        dem,
+        *_constant_los(np.deg2rad(30.0), (2, 5, 5)),
+        heights=np.array([0.0, 200.0]),
+        x_radar=coords,
+        y_radar=coords,
+        progress=False,
+    )
+    assert np.isnan(inc.values[2, 2])
+    mask = np.ones((5, 5), dtype=bool)
+    mask[2, 2] = False
+    assert np.isfinite(inc.values[mask]).all()
+    np.testing.assert_allclose(inc.values[mask], np.deg2rad(30.0), atol=1e-5)
 
 
 @pytest.mark.integration
