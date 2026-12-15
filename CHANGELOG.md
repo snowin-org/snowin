@@ -2,6 +2,28 @@
 
 ## 0.1.0 (unreleased)
 
+### Referencing composition, validation consistency, and ramp conditioning
+
+- Add `phase_variable` and `output_variable` to `apply_reference_offset` and
+  `reference_phase` (plus `output_variable` on `reference_to_snow_free_mask`),
+  enabling direct composition (`apply_phase_corrections` → `reference_phase` →
+  `apply_reference_ramp`) and removing the temporary `work_pair` swap.
+- Centralize radian and metre unit checks in `reference/_validate_reference.py`,
+  require 1-D `expected_phase` with matching station/contributor coordinate
+  labels, reject duplicate station/contributor IDs, normalize `None`/`NaN`/`""`
+  caller exclusion reasons to `"eligible"`, and reject `weights` passed to
+  unweighted snow-free mask methods (`mean_additive_offset`,
+  `median_additive_offset`).
+- Apply one consistent valid-pixel mask (including finite incidence) across
+  `observed_phase`, `weights`, `incidence_angle`, and `window_valid_count` in
+  `extract_station_contributors`, and center `estimate_reference_ramp` on the
+  weighted valid-pixel centroid with weighted RMS residual reporting.
+- Record `connected_component` provenance (`connected_component`,
+  `connected_component_unconnected`, `connected_component_mixed`,
+  `reference_component_ids`, `reference_includes_unconnected_component`,
+  `reference_spans_multiple_components`) across station, snow-free, and ramp
+  referencing without dropping `cc == 0` pixels.
+
 ### NISAR screens, connected components, WRS mask, and close lifecycle
 
 - Expose `radarGrid/slantRangeSolidEarthTidesPhase` as `solid_earth_tide` in

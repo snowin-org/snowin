@@ -19,11 +19,16 @@ from .._validation import (
 )
 from ._validate_reference import (
     REFERENCE_CONTRIBUTOR_DIM,
-    declared_expected_phase,
+    declared_expected_phase_1d,
+    declared_expected_phase_2d,
     require_boolean_mask,
     require_grid_aligned,
+    require_metre_units,
     require_pair,
+    require_radian_units,
+    require_unique_ids,
     require_yx,
+    summarize_connected_components,
 )
 from .phase import (
     COHERENCE_WEIGHTED_METHOD,
@@ -127,9 +132,12 @@ def _parse_station_table(
             if id_name
             else [str(i) for i in range(xs.size)]
         )
+        require_unique_ids(ids, label="stations")
         expected = (
-            declared_expected_phase(
-                "stations['expected_phase']", stations["expected_phase"]
+            declared_expected_phase_1d(
+                "stations['expected_phase']",
+                stations["expected_phase"],
+                expected_ids=ids,
             )
             if "expected_phase" in stations
             else None
@@ -140,6 +148,7 @@ def _parse_station_table(
         str(rec.get("station_id", rec.get("id", idx)))
         for idx, rec in enumerate(stations)
     ]
+    require_unique_ids(ids, label="stations")
     # Plain numbers carry no sign convention, so records may not hold expected phase
     if any("expected_phase" in rec for rec in stations):
         raise TypeError(
@@ -150,6 +159,19 @@ def _parse_station_table(
     return ids, xs, ys, None
 
 
+def _modal_connected_component(cc_valid: np.ndarray) -> tuple[int, bool, bool]:
+    """Return (modal_component, is_unconnected, is_mixed) over non-fill labels."""
+    non_fill = cc_valid[cc_valid >= 0]
+    if non_fill.size == 0:
+        return -1, False, False
+    unique, counts = np.unique(non_fill, return_counts=True)
+    max_count = int(counts.max())
+    tied = unique[counts == max_count]
+    positive_tied = tied[tied >= 1]
+    modal = int(positive_tied[0]) if positive_tied.size else int(tied[0])
+    return modal, modal == 0, bool(unique.size > 1)
+
+
 def _sample_window(
     phase: xr.DataArray,
     window: dict[str, slice],
@@ -157,13 +179,16 @@ def _sample_window(
     support_mask: xr.DataArray | None,
     weight: xr.DataArray | None,
     incidence: xr.DataArray | None,
+    connected_component: xr.DataArray | None,
     aggregate: Callable[[np.ndarray], float],
-) -> tuple[float, float, float, int, int]:
-    """Aggregate phase, weight and incidence over one station window.
+) -> tuple[float, float, float, int, int, int, bool, bool]:
+    """Aggregate phase, weight, incidence, and component provenance on one window.
 
-    A pixel is valid when its phase is finite, the support mask allows it, and
-    its weight (if any) is finite and positive. Returns observed phase, weight,
-    incidence, the valid pixel count and the total pixel count.
+    A pixel is valid when its phase is finite, the support mask allows it, its
+    weight (if any) is finite and positive, and its incidence (if any) is
+    finite. Returns observed phase, weight, incidence, valid count, total
+    count, modal connected component (-1 when unavailable), unconnected flag,
+    and mixed-component flag.
     """
     phase_win = np.asarray(phase.isel(window).values, dtype=np.float64)
     valid = np.isfinite(phase_win)
@@ -174,19 +199,35 @@ def _sample_window(
         valid &= np.isfinite(weight_win) & (weight_win > 0.0)
     else:
         weight_win = np.ones_like(phase_win)
+    if incidence is not None:
+        incidence_win = np.asarray(incidence.isel(window).values, dtype=np.float64)
+        valid &= np.isfinite(incidence_win)
+    else:
+        incidence_win = None
 
     n_valid, n_total = int(np.sum(valid)), int(phase_win.size)
     if n_valid == 0:
-        return np.nan, np.nan, np.nan, n_valid, n_total
+        return np.nan, np.nan, np.nan, n_valid, n_total, -1, False, False
     observed = float(aggregate(phase_win[valid]))
     weight_value = float(aggregate(weight_win[valid]))
-    incidence_value = np.nan
-    if incidence is not None:
-        incidence_win = np.asarray(incidence.isel(window).values, dtype=np.float64)
-        incidence_valid = valid & np.isfinite(incidence_win)
-        if np.any(incidence_valid):
-            incidence_value = float(aggregate(incidence_win[incidence_valid]))
-    return observed, weight_value, incidence_value, n_valid, n_total
+    incidence_value = (
+        float(aggregate(incidence_win[valid])) if incidence_win is not None else np.nan
+    )
+    if connected_component is not None:
+        cc_win = np.asarray(connected_component.isel(window).values, dtype=np.int64)
+        modal_cc, cc_unconnected, cc_mixed = _modal_connected_component(cc_win[valid])
+    else:
+        modal_cc, cc_unconnected, cc_mixed = -1, False, False
+    return (
+        observed,
+        weight_value,
+        incidence_value,
+        n_valid,
+        n_total,
+        modal_cc,
+        cc_unconnected,
+        cc_mixed,
+    )
 
 
 def extract_station_contributors(
@@ -198,19 +239,23 @@ def extract_station_contributors(
     phase_variable: str = "phase",
     weight_variable: str | None = "coherence",
     incidence_variable: str | None = "incidence_angle",
+    connected_component_variable: str | None = "connected_component",
     aggregation: Literal["median", "mean"] = "median",
     expected_phase: xr.DataArray | None = None,
 ) -> xr.Dataset:
     """Extract NxN window observations at station locations for phase referencing.
 
     Returns a Dataset along ``reference_contributor`` containing
-    ``observed_phase``, ``weights``, optional ``expected_phase`` and
-    ``incidence_angle``, ``contributor_id``, ``exclusion_reason``, and window
-    validity counts. Only the small ``window_size x window_size`` slices around
-    each station are materialized when ``pair`` is Dask-backed.
+    ``observed_phase``, ``weights``, optional ``expected_phase``,
+    ``incidence_angle``, and ``connected_component`` provenance (modal label
+    plus unconnected/mixed flags without dropping ``cc == 0`` pixels),
+    ``contributor_id``, ``exclusion_reason``, and window validity counts. Only
+    the small ``window_size x window_size`` slices around each station are
+    materialized when ``pair`` is Dask-backed.
 
-    ``expected_phase`` must be a DataArray (one value per station) declaring
-    ``units='rad'`` and ``phase_difference_definition``, such as the output of a
+    ``expected_phase`` must be a 1-D DataArray (one value per station, matching
+    station coordinate labels if present) declaring ``units='rad'`` and
+    ``phase_difference_definition``, such as the output of a
     ``compute_*_phase`` function. Plain numbers are rejected because they carry
     no sign convention.
     """
@@ -225,6 +270,7 @@ def extract_station_contributors(
     if aggregation not in {"median", "mean"}:
         raise ValueError("aggregation must be 'median' or 'mean'")
     require_yx(phase, phase_variable)
+    require_radian_units(phase, phase_variable)
     require_canonical_phase(phase.attrs, phase_variable)
     if support_mask is not None:
         require_grid_aligned("support_mask", support_mask, phase)
@@ -233,12 +279,19 @@ def extract_station_contributors(
     ids, xs, ys, exp_values = _parse_station_table(stations, pair=pair)
     n_stations = len(ids)
     if expected_phase is not None:
-        exp_values = declared_expected_phase("expected_phase", expected_phase)
-        if exp_values.size != n_stations:
-            raise ValueError("expected_phase length must match number of stations")
+        exp_values = declared_expected_phase_1d(
+            "expected_phase", expected_phase, expected_ids=ids
+        )
 
     weight = pair.get(weight_variable) if weight_variable else None
     incidence = pair.get(incidence_variable) if incidence_variable else None
+    if incidence is not None:
+        require_radian_units(incidence, incidence_variable or "incidence_angle")
+    connected_component = (
+        pair.get(connected_component_variable) if connected_component_variable else None
+    )
+    if connected_component is not None and connected_component.dims != ("y", "x"):
+        connected_component = None
 
     # Grid extent, padded by half a pixel, for the outside-the-grid test
     coord_x = np.asarray(pair.coords["x"].values, dtype=float)
@@ -255,6 +308,9 @@ def extract_station_contributors(
     inc_out = np.full(n_stations, np.nan, dtype=np.float64)
     valid_counts = np.zeros(n_stations, dtype=np.int64)
     total_counts = np.zeros(n_stations, dtype=np.int64)
+    cc_out = np.full(n_stations, -1, dtype=np.int32)
+    cc_unconnected_out = np.zeros(n_stations, dtype=bool)
+    cc_mixed_out = np.zeros(n_stations, dtype=bool)
     reasons: list[str] = []
 
     for idx in range(n_stations):
@@ -280,12 +336,16 @@ def extract_station_contributors(
             inc_out[idx],
             valid_counts[idx],
             total_counts[idx],
+            cc_out[idx],
+            cc_unconnected_out[idx],
+            cc_mixed_out[idx],
         ) = _sample_window(
             phase,
             window,
             support_mask=support_mask,
             weight=weight,
             incidence=incidence,
+            connected_component=connected_component,
             aggregate=aggregate,
         )
         reasons.append("eligible" if valid_counts[idx] else "no_valid_window_pixels")
@@ -332,21 +392,59 @@ def extract_station_contributors(
         data_vars["incidence_angle"] = xr.DataArray(
             inc_out.astype(SCIENCE_FLOAT_DTYPE), dims=dim, attrs=inc_attrs
         )
+    if connected_component is not None:
+        data_vars["connected_component"] = xr.DataArray(
+            cc_out,
+            dims=dim,
+            attrs={
+                "units": "1",
+                "fill_value": -1,
+                "definition": (
+                    "modal connected-component label over valid window pixels "
+                    "(-1 missing/fill, 0 unconnected, >= 1 connected component)"
+                ),
+            },
+        )
+        data_vars["connected_component_unconnected"] = xr.DataArray(
+            cc_unconnected_out,
+            dims=dim,
+            attrs={
+                "units": "1",
+                "definition": "True when modal station connected_component == 0",
+            },
+        )
+        data_vars["connected_component_mixed"] = xr.DataArray(
+            cc_mixed_out,
+            dims=dim,
+            attrs={
+                "units": "1",
+                "definition": (
+                    "True when > 1 distinct non-fill connected_component labels "
+                    "appear among valid station window pixels"
+                ),
+            },
+        )
     if exp_values is not None:
         data_vars["expected_phase"] = xr.DataArray(
             exp_values.astype(SCIENCE_FLOAT_DTYPE),
             dims=dim,
             attrs={"units": "rad", "phase_difference_definition": PHASE_DEFINITION},
         )
+    attrs: dict[str, object] = {
+        "window_size": window_size,
+        "aggregation": aggregation,
+        "phase_variable": phase_variable,
+        "phase_difference_definition": PHASE_DEFINITION,
+    }
+    if connected_component is not None:
+        eligible_station_mask = np.asarray(
+            [r == "eligible" for r in reasons], dtype=bool
+        )
+        attrs.update(summarize_connected_components(cc_out[eligible_station_mask]))
     return xr.Dataset(
         data_vars,
         coords={REFERENCE_CONTRIBUTOR_DIM: np.asarray(ids, dtype=str)},
-        attrs={
-            "window_size": window_size,
-            "aggregation": aggregation,
-            "phase_variable": phase_variable,
-            "phase_difference_definition": PHASE_DEFINITION,
-        },
+        attrs=attrs,
     )
 
 
@@ -357,14 +455,17 @@ def reference_to_snow_free_mask(
     method: str = MEDIAN_OFFSET_METHOD,
     weights: xr.DataArray | None = None,
     phase_variable: str = "phase",
+    output_variable: str = "phase_referenced",
     min_pixels: int = 1,
 ) -> xr.Dataset:
     """Reference phase assuming zero dry-snow phase over snow-free pixels.
 
     Supports ``median_additive_offset``, ``mean_additive_offset``, and
     ``coherence_weighted_additive_offset`` (using ``weights`` or
-    ``pair['coherence']``). Returns a referenced pair Dataset with auditable
-    snow-free pixel support metadata while preserving ``_close``.
+    ``pair['coherence']``). Passing ``weights`` with an unweighted method
+    raises ``ValueError``; encode pixel filtering in ``snow_free_mask``
+    instead. Returns a referenced pair Dataset with auditable snow-free pixel
+    support metadata while preserving ``_close``.
     """
     phase = require_pair(pair, phase_variable)
     if not isinstance(snow_free_mask, xr.DataArray) or snow_free_mask.dims != (
@@ -378,6 +479,12 @@ def reference_to_snow_free_mask(
             "method must be 'median_additive_offset', 'mean_additive_offset', "
             "or 'coherence_weighted_additive_offset'"
         )
+    if weights is not None and method != COHERENCE_WEIGHTED_METHOD:
+        raise ValueError(
+            f"weights are only used with {COHERENCE_WEIGHTED_METHOD!r}; omit "
+            f"weights for unweighted {method!r} and encode pixel filtering in "
+            "snow_free_mask"
+        )
     if (
         isinstance(min_pixels, bool)
         or not isinstance(min_pixels, int)
@@ -385,6 +492,7 @@ def reference_to_snow_free_mask(
     ):
         raise ValueError("min_pixels must be an integer >= 1")
     require_yx(phase, phase_variable)
+    require_radian_units(phase, phase_variable)
     if snow_free_mask.sizes != phase.sizes or not (
         np.array_equal(snow_free_mask.coords["y"].data, phase.coords["y"].data)
         and np.array_equal(snow_free_mask.coords["x"].data, phase.coords["x"].data)
@@ -403,8 +511,6 @@ def reference_to_snow_free_mask(
     if weights is not None:
         require_grid_aligned("weights", weights, phase)
 
-    # Snow-free samples: finite phase inside the mask, with positive weight if given.
-    # For median and mean the weights only filter pixels; they do not weight.
     phase_arr = np.asarray(phase.values, dtype=np.float64)
     mask_arr = np.asarray(snow_free_mask.values, dtype=bool)
     valid = mask_arr & np.isfinite(phase_arr)
@@ -427,6 +533,12 @@ def reference_to_snow_free_mask(
             else float(n_valid)
         )
         status = "SUPPORTED_SNOW_FREE_MASK"
+
+    extra_attrs: dict[str, object] | None = None
+    if "connected_component" in pair and pair["connected_component"].dims == ("y", "x"):
+        cc_arr = np.asarray(pair["connected_component"].values, dtype=np.int64)
+        extra_attrs = summarize_connected_components(cc_arr[valid])
+
     estimate = offset_estimate(
         method=method,
         offset=offset,
@@ -434,23 +546,17 @@ def reference_to_snow_free_mask(
         eligible_count=n_valid,
         contributor_count=int(np.sum(mask_arr)),
         status=status,
+        extra_attrs=extra_attrs,
     )
-
-    # apply_reference_offset references 'phase', so pass the requested variable as 'phase'
-    work_pair = (
-        pair if phase_variable == "phase" else pair.assign(phase=pair[phase_variable])
+    result = apply_reference_offset(
+        pair,
+        estimate,
+        phase_variable=phase_variable,
+        output_variable=output_variable,
     )
-    result = apply_reference_offset(work_pair, estimate)
-    # Put back the caller's 'phase' (or drop the stand-in if the pair had none)
-    if phase_variable != "phase":
-        if "phase" in pair:
-            result["phase"] = pair["phase"]
-        else:
-            result = result.drop_vars("phase")
     result.attrs["snow_free_pixel_count"] = n_valid
     result.attrs["snow_free_min_pixels"] = min_pixels
-    result.attrs["reference_source_phase_variable"] = phase_variable
-    return preserve_close_callback(pair, result)
+    return result
 
 
 def estimate_reference_ramp(
@@ -466,9 +572,11 @@ def estimate_reference_ramp(
     """Fit a planar or elevation-dependent linear reference ramp in Float64.
 
     Terms must be a non-empty subset of ``('constant', 'x', 'y', 'z')``
-    (``'z'`` requires an aligned ``dem``). Coordinates are centered and scaled
-    prior to weighted least squares for numerical conditioning, and raw physical
-    coefficients are returned alongside rank and RMS residual diagnostics.
+    (``'z'`` requires an aligned metre-unit ``dem``). Coordinates are centered
+    on the weighted valid-pixel centroid and scaled by weighted standard
+    deviation prior to weighted least squares for numerical conditioning;
+    raw physical coefficients are returned alongside rank and weighted RMS
+    residual diagnostics.
     """
     phase = require_pair(pair, phase_variable)
     if isinstance(terms, (str, bytes)) or not isinstance(terms, Sequence):
@@ -479,12 +587,14 @@ def estimate_reference_ramp(
             f"terms must be a non-empty subset of {sorted(_RAMP_ALLOWED_TERMS)}"
         )
     require_yx(phase, phase_variable)
+    require_radian_units(phase, phase_variable)
     require_canonical_phase(pair.attrs, "pair")
     require_canonical_phase(phase.attrs, phase_variable)
     if "z" in term_names:
         if dem is None:
             raise ValueError("ramp term 'z' requires an aligned 2-D dem DataArray")
         require_grid_aligned("dem", dem, phase)
+        require_metre_units(dem, "dem")
     if mask is not None:
         require_grid_aligned("mask", mask, phase)
         require_boolean_mask("mask", mask)
@@ -494,10 +604,9 @@ def estimate_reference_ramp(
     # Fit the ramp to phase minus any expected (modeled) phase
     phase_arr = np.asarray(phase.values, dtype=np.float64)
     if expected_phase is not None:
-        require_grid_aligned("expected_phase", expected_phase, phase)
-        residual_arr = phase_arr - declared_expected_phase(
-            "expected_phase", expected_phase
-        ).reshape(phase_arr.shape)
+        residual_arr = phase_arr - declared_expected_phase_2d(
+            "expected_phase", expected_phase, phase
+        )
     else:
         residual_arr = phase_arr
 
@@ -519,10 +628,24 @@ def estimate_reference_ramp(
     coord_x = np.asarray(phase.coords["x"].values, dtype=np.float64)
     yy, xx = np.meshgrid(coord_y, coord_x, indexing="ij")
 
-    # Reference origin for numerical stability
-    x0 = float(np.mean(coord_x))
-    y0 = float(np.mean(coord_y))
-    z0 = float(np.nanmean(z_arr[valid])) if (z_arr is not None and n_valid > 0) else 0.0
+    # Center on the weighted valid-pixel centroid so the constant term is
+    # orthogonal to centered linear coordinates in the weighted inner product.
+    if n_valid > 0:
+        w_valid = w_arr[valid]
+        w_sum = float(np.sum(w_valid, dtype=np.float64))
+        x0 = float(np.sum(w_valid * xx[valid], dtype=np.float64) / w_sum)
+        y0 = float(np.sum(w_valid * yy[valid], dtype=np.float64) / w_sum)
+        z0 = (
+            float(np.sum(w_valid * z_arr[valid], dtype=np.float64) / w_sum)
+            if z_arr is not None
+            else 0.0
+        )
+    else:
+        w_valid = np.empty(0, dtype=np.float64)
+        w_sum = 0.0
+        x0 = float(np.mean(coord_x))
+        y0 = float(np.mean(coord_y))
+        z0 = 0.0
 
     if n_valid < n_terms:
         coeffs = np.full(n_terms, np.nan, dtype=np.float64)
@@ -530,7 +653,7 @@ def estimate_reference_ramp(
         rms = float("nan")
         status = "UNSUPPORTED_INSUFFICIENT_SAMPLES"
     else:
-        # Centered sample of each term, scaled to unit spread (constant keeps scale 1)
+        # Centered sample of each term, scaled by weighted spread (constant keeps 1)
         centered = {
             "constant": np.ones(n_valid, dtype=np.float64),
             "x": xx[valid] - x0,
@@ -538,14 +661,24 @@ def estimate_reference_ramp(
         }
         if z_arr is not None:
             centered["z"] = z_arr[valid] - z0
-        scales = np.asarray(
-            [max(float(np.std(centered[t])), 1.0) for t in term_names], dtype=np.float64
-        )
+        scales_list: list[float] = []
+        for term in term_names:
+            if term == "constant":
+                scales_list.append(1.0)
+            else:
+                w_std = float(
+                    np.sqrt(
+                        np.sum(w_valid * (centered[term] ** 2), dtype=np.float64)
+                        / w_sum
+                    )
+                )
+                scales_list.append(w_std if w_std > 0.0 else 1.0)
+        scales = np.asarray(scales_list, dtype=np.float64)
         design = np.column_stack(
             [centered[t] / s for t, s in zip(term_names, scales, strict=True)]
         )
         # Weighted least squares: scale rows by sqrt(weight)
-        sqrt_w = np.sqrt(w_arr[valid])
+        sqrt_w = np.sqrt(w_valid)
         sol_scaled, _, rank_int, _ = np.linalg.lstsq(
             design * sqrt_w[:, None], residual_arr[valid] * sqrt_w, rcond=None
         )
@@ -557,8 +690,23 @@ def estimate_reference_ramp(
         else:
             coeffs = sol_scaled / scales
             fitted = design @ sol_scaled
-            rms = float(np.sqrt(np.mean((residual_arr[valid] - fitted) ** 2)))
+            err = residual_arr[valid] - fitted
+            rms = float(np.sqrt(np.sum(w_valid * (err**2), dtype=np.float64) / w_sum))
             status = "SUPPORTED"
+
+    attrs: dict[str, object] = {
+        "ramp_terms": json.dumps(list(term_names)),
+        "ramp_status": status,
+        "ramp_origin_x": x0,
+        "ramp_origin_y": y0,
+        "ramp_origin_z": z0,
+        "ramp_weighted": weights is not None,
+        "phase_difference_definition": PHASE_DEFINITION,
+        "reference_method": "linear_ramp",
+    }
+    if "connected_component" in pair and pair["connected_component"].dims == ("y", "x"):
+        cc_arr = np.asarray(pair["connected_component"].values, dtype=np.int64)
+        attrs.update(summarize_connected_components(cc_arr[valid]))
 
     return xr.Dataset(
         {
@@ -568,20 +716,20 @@ def estimate_reference_ramp(
                 coords={"ramp_term": list(term_names)},
             ),
             "ramp_residual_rms": xr.DataArray(
-                SCIENCE_FLOAT_DTYPE.type(rms), attrs={"units": "rad"}
+                SCIENCE_FLOAT_DTYPE.type(rms),
+                attrs={
+                    "units": "rad",
+                    "definition": (
+                        "weighted root-mean-square residual over valid fit samples"
+                        if weights is not None
+                        else "root-mean-square residual over valid fit samples"
+                    ),
+                },
             ),
             "ramp_rank": xr.DataArray(int(rank)),
             "ramp_sample_count": xr.DataArray(n_valid),
         },
-        attrs={
-            "ramp_terms": json.dumps(list(term_names)),
-            "ramp_status": status,
-            "ramp_origin_x": x0,
-            "ramp_origin_y": y0,
-            "ramp_origin_z": z0,
-            "phase_difference_definition": PHASE_DEFINITION,
-            "reference_method": "linear_ramp",
-        },
+        attrs=attrs,
     )
 
 
@@ -594,7 +742,9 @@ def apply_reference_ramp(
     output_variable: str = "phase_referenced",
 ) -> xr.Dataset:
     """Subtract an estimated linear phase ramp from a pair Dataset lazily."""
-    require_pair(pair, phase_variable)
+    phase_raw = require_pair(pair, phase_variable)
+    require_yx(phase_raw, phase_variable)
+    require_radian_units(phase_raw, phase_variable)
     if (
         not isinstance(ramp_estimate, xr.Dataset)
         or "ramp_coefficient" not in ramp_estimate
@@ -603,10 +753,10 @@ def apply_reference_ramp(
             "ramp_estimate must be a Dataset returned by estimate_reference_ramp"
         )
     require_canonical_phase(pair.attrs, "pair")
-    require_canonical_phase(pair[phase_variable].attrs, phase_variable)
+    require_canonical_phase(phase_raw.attrs, phase_variable)
     require_canonical_phase(ramp_estimate.attrs, "ramp_estimate")
 
-    phase = as_science_float(pair[phase_variable])
+    phase = as_science_float(phase_raw)
     terms = [str(t) for t in ramp_estimate.coords["ramp_term"].values]
     coeffs = {
         term: float(ramp_estimate["ramp_coefficient"].sel(ramp_term=term).item())
@@ -632,6 +782,7 @@ def apply_reference_ramp(
             if dem is None:
                 raise ValueError("applying a 'z' ramp term requires an aligned dem")
             require_grid_aligned("dem", dem, phase)
+            require_metre_units(dem, "dem")
             basis["z"] = dem.astype(np.float64) - float(
                 ramp_estimate.attrs["ramp_origin_z"]
             )
@@ -650,6 +801,7 @@ def apply_reference_ramp(
     referenced.attrs = {
         **phase.attrs,
         "units": "rad",
+        "source_phase_variable": phase_variable,
         "phase_reference_method": "linear_ramp",
         "reference_status": ramp_estimate.attrs.get("ramp_status", "UNKNOWN"),
         "ramp_terms": json.dumps(terms),
@@ -664,6 +816,15 @@ def apply_reference_ramp(
             "meaning": "linear ramp reference is supported for this pair",
         },
     )
+    component_provenance = {
+        key: ramp_estimate.attrs[key]
+        for key in (
+            "reference_component_ids",
+            "reference_includes_unconnected_component",
+            "reference_spans_multiple_components",
+        )
+        if key in ramp_estimate.attrs
+    }
     result.attrs = {
         **pair.attrs,
         "phase_reference_method": "linear_ramp",
@@ -671,6 +832,8 @@ def apply_reference_ramp(
         "ramp_terms": json.dumps(terms),
         "ramp_coefficients": json.dumps(coeffs, sort_keys=True),
         "ramp_residual_rms_rad": float(ramp_estimate["ramp_residual_rms"].item()),
+        "reference_source_phase_variable": phase_variable,
+        **component_provenance,
     }
     return preserve_close_callback(pair, result)
 

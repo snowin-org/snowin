@@ -735,6 +735,169 @@ def test_reference_masks_must_be_boolean():
         )
 
 
+def test_station_window_uses_consistent_incidence_mask_conncomp_and_validates_1d_expected():
+    coords = {"y": [30.0, 20.0, 10.0], "x": [100.0, 110.0, 120.0]}
+    phase_vals = np.full((3, 3), 2.0, dtype=np.float32)
+    phase_vals[0, 0] = 100.0  # outlier pixel where incidence is NaN!
+    inc_vals = np.full((3, 3), 0.6, dtype=np.float32)
+    inc_vals[0, 0] = np.nan
+    cc_vals = np.array(
+        [[2, 0, 0], [0, 0, 1], [-1, 0, 0]],
+        dtype=np.int32,
+    )
+    pair = xr.Dataset(
+        {
+            "phase": xr.DataArray(
+                phase_vals, dims=("y", "x"), coords=coords, attrs=_PHASE_ATTRS
+            ),
+            "coherence": xr.DataArray(
+                np.full((3, 3), 0.8, dtype=np.float32), dims=("y", "x"), coords=coords
+            ),
+            "incidence_angle": xr.DataArray(
+                inc_vals,
+                dims=("y", "x"),
+                coords=coords,
+                attrs={"units": "rad", "incidence_angle_reference": "local"},
+            ),
+            "connected_component": xr.DataArray(
+                cc_vals, dims=("y", "x"), coords=coords
+            ),
+        },
+        attrs=_PHASE_ATTRS,
+    )
+    stations = [{"station_id": "s1", "x": 110.0, "y": 20.0}]
+    contrib = extract_station_contributors(
+        pair, stations, window_size=3, aggregation="mean"
+    )
+    # Outlier at (0, 0) has NaN incidence and must be excluded from ALL window stats
+    assert int(contrib.window_valid_count.values[0]) == 8
+    assert float(contrib.observed_phase.values[0]) == pytest.approx(2.0, abs=1e-6)
+    assert float(contrib.incidence_angle.values[0]) == pytest.approx(0.6, abs=1e-6)
+    # Modal non-fill component over the 8 valid pixels is 0 (unconnected, mixed with 1)
+    assert int(contrib.connected_component.values[0]) == 0
+    assert bool(contrib.connected_component_unconnected.values[0]) is True
+    assert bool(contrib.connected_component_mixed.values[0]) is True
+    assert contrib.exclusion_reason.values.tolist() == ["eligible"]
+    assert contrib.attrs["reference_includes_unconnected_component"] is True
+
+    # 2-D expected_phase rejected; mismatched station coordinate labels rejected; duplicate IDs rejected
+    with pytest.raises(ValueError, match="1-D"):
+        extract_station_contributors(
+            pair,
+            stations,
+            expected_phase=xr.DataArray([[0.5]], dims=("y", "x"), attrs=_PHASE_ATTRS),
+        )
+    with pytest.raises(ValueError, match="coordinate labels"):
+        extract_station_contributors(
+            pair,
+            stations,
+            expected_phase=xr.DataArray(
+                [0.5],
+                dims=("station",),
+                coords={"station": ["wrong"]},
+                attrs=_PHASE_ATTRS,
+            ),
+        )
+    with pytest.raises(ValueError, match="duplicate IDs"):
+        extract_station_contributors(
+            pair,
+            [
+                {"station_id": "dup", "x": 110.0, "y": 20.0},
+                {"station_id": "dup", "x": 120.0, "y": 20.0},
+            ],
+        )
+
+
+def test_snow_free_mask_rejects_weights_for_unweighted_methods_and_records_conncomp():
+    pair = xr.Dataset(
+        {
+            "phase": _grid(np.full((2, 3), 2.5), _PHASE_ATTRS),
+            "connected_component": xr.DataArray(
+                np.array([[0, 1, 1], [1, 2, -1]], dtype=np.int32),
+                dims=("y", "x"),
+                coords=_GRID,
+            ),
+        },
+        attrs=_PHASE_ATTRS,
+    )
+    wts = _grid(np.full((2, 3), 0.7))
+    for method in (MEAN_OFFSET_METHOD, MEDIAN_OFFSET_METHOD):
+        with pytest.raises(ValueError, match="weights are only used with"):
+            reference_to_snow_free_mask(pair, _snow_free(), method=method, weights=wts)
+    res = reference_to_snow_free_mask(
+        pair,
+        _snow_free(),
+        method=MEDIAN_OFFSET_METHOD,
+        output_variable="phase_sf",
+    )
+    assert "phase_sf" in res
+    assert res.attrs["reference_component_ids"] == "[0, 1, 2]"
+    assert res.attrs["reference_includes_unconnected_component"] is True
+    assert res.attrs["reference_spans_multiple_components"] is True
+
+
+def test_ramp_centers_on_weighted_valid_centroid_computes_weighted_rms_and_checks_units():
+    y = np.array([100.0, 80.0, 60.0, 40.0])
+    x = np.array([0.0, 10.0, 20.0, 30.0])
+    xx, yy = np.meshgrid(x, y)
+    mask = xr.DataArray(
+        np.array(
+            [
+                [True, True, False, False],
+                [True, True, False, False],
+                [False, False, False, False],
+                [False, False, False, False],
+            ]
+        ),
+        dims=("y", "x"),
+        coords={"y": y, "x": x},
+    )
+    # Put 99x more weight on pixel (0, 0) than (1, 1) to verify weighted centroid & RMS
+    w_vals = np.ones((4, 4), dtype=np.float64)
+    w_vals[0, 0] = 99.0
+    weights = xr.DataArray(w_vals, dims=("y", "x"), coords={"y": y, "x": x})
+    # Constant residual with 1.0 rad perturbation at low-weight pixel (1, 1)
+    phase_vals = np.full((4, 4), 2.0, dtype=np.float64)
+    phase_vals[1, 1] = 3.0
+    pair = xr.Dataset(
+        {
+            "phase": xr.DataArray(
+                phase_vals, dims=("y", "x"), coords={"y": y, "x": x}, attrs=_PHASE_ATTRS
+            )
+        },
+        attrs=_PHASE_ATTRS,
+    )
+    est = estimate_reference_ramp(pair, mask=mask, terms=("constant",), weights=weights)
+    w_sub = w_vals[mask.values]
+    x_sub = xx[mask.values]
+    y_sub = yy[mask.values]
+    expected_x0 = float(np.sum(w_sub * x_sub) / np.sum(w_sub))
+    expected_y0 = float(np.sum(w_sub * y_sub) / np.sum(w_sub))
+    expected_c0 = float(np.sum(w_sub * phase_vals[mask.values]) / np.sum(w_sub))
+    expected_wrms = float(
+        np.sqrt(
+            np.sum(w_sub * (phase_vals[mask.values] - expected_c0) ** 2) / np.sum(w_sub)
+        )
+    )
+    assert est.attrs["ramp_origin_x"] == pytest.approx(expected_x0)
+    assert est.attrs["ramp_origin_y"] == pytest.approx(expected_y0)
+    assert est.attrs["ramp_weighted"] is True
+    assert est["ramp_coefficient"].sel(ramp_term="constant").item() == pytest.approx(
+        expected_c0
+    )
+    assert est["ramp_residual_rms"].item() == pytest.approx(expected_wrms, rel=1e-5)
+
+    # Non-metre DEM units rejected for 'z' ramp term
+    bad_dem = xr.DataArray(
+        np.full((4, 4), 1000.0),
+        dims=("y", "x"),
+        coords={"y": y, "x": x},
+        attrs={"units": "ft"},
+    )
+    with pytest.raises(ValueError, match="units of metres"):
+        estimate_reference_ramp(pair, terms=("constant", "z"), dem=bad_dem)
+
+
 def test_reference_builder_metadata_and_export_hygiene(monkeypatch):
     import typing
 

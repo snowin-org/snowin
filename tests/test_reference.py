@@ -285,3 +285,98 @@ def test_dask_backed_phase_remains_lazy_and_equivalent():
         [[1.5, np.nan], [-1.5, 3.5]],
         equal_nan=True,
     )
+
+
+def test_reference_phase_supports_phase_and_output_variable_chaining():
+    pair = _pair()
+    pair = pair.assign(
+        phase_corrected=pair["phase"].copy(
+            data=np.array([[10.0, np.nan], [20.0, 30.0]], dtype=np.float32)
+        )
+    )
+    res = reference_phase(
+        pair,
+        method=MANUAL_OFFSET_METHOD,
+        offset_rad=2.5,
+        phase_variable="phase_corrected",
+        output_variable="phase_custom_ref",
+    )
+    assert "phase_custom_ref" in res
+    assert "phase_referenced" not in res
+    assert res["phase_custom_ref"].attrs["source_phase_variable"] == "phase_corrected"
+    assert res.attrs["reference_source_phase_variable"] == "phase_corrected"
+    np.testing.assert_allclose(
+        res["phase_custom_ref"].values,
+        [[7.5, np.nan], [17.5, 27.5]],
+        equal_nan=True,
+    )
+    # Raw phase stays untouched
+    np.testing.assert_allclose(
+        res["phase"].values, pair["phase"].values, equal_nan=True
+    )
+
+
+def test_exclusion_reasons_normalize_none_nan_empty_and_validate_coords_and_ids():
+    observed, expected, weights, ids = _contributors(
+        [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]
+    )
+    # None, NaN, and "" normalize to "eligible" rather than excluding contributors
+    reasons = xr.DataArray(
+        np.array([None, np.nan, ""], dtype=object),
+        dims=("station",),
+        coords=observed.coords,
+    )
+    res = reference_phase(
+        _pair(),
+        observed,
+        expected,
+        weights,
+        contributor_id=ids,
+        exclusion_reason=reasons,
+        method=MEAN_OFFSET_METHOD,
+    )
+    assert res.reference_eligible.values.tolist() == [True, True, True]
+    assert res.reference_caller_exclusion_reason.values.tolist() == [
+        "eligible",
+        "eligible",
+        "eligible",
+    ]
+    assert res.attrs["phase_reference_offset_rad"] == pytest.approx(2.0)
+
+    # Misaligned contributor coordinate labels must fail
+    reordered_expected = expected.assign_coords(station=["c", "b", "a"])
+    with pytest.raises(ValueError, match="coordinate labels do not match"):
+        reference_phase(_pair(), observed, reordered_expected, weights)
+
+    # Duplicate contributor IDs must fail
+    dup_ids = xr.DataArray(["a", "a", "c"], dims=("station",), coords=observed.coords)
+    with pytest.raises(ValueError, match="duplicate IDs"):
+        reference_phase(_pair(), observed, expected, weights, contributor_id=dup_ids)
+
+
+def test_reference_phase_records_connected_component_provenance_without_dropping_zero():
+    observed, expected, weights, ids = _contributors(
+        [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]
+    )
+    # Station 0 in unconnected component 0, station 1 in component 1, station 2 in component 2
+    cc = xr.DataArray(
+        np.array([0, 1, 2], dtype=np.int32),
+        dims=("station",),
+        coords=observed.coords,
+    )
+    res = reference_phase(
+        _pair(),
+        observed,
+        expected,
+        weights,
+        contributor_id=ids,
+        connected_component=cc,
+        method=MEAN_OFFSET_METHOD,
+    )
+    # All 3 contributors remain eligible (cc==0 is flagged, never silently dropped)
+    assert res.attrs["phase_reference_eligible_count"] == 3
+    assert res.attrs["phase_reference_offset_rad"] == pytest.approx(2.0)
+    assert res.attrs["reference_component_ids"] == "[0, 1, 2]"
+    assert res.attrs["reference_includes_unconnected_component"] is True
+    assert res.attrs["reference_spans_multiple_components"] is True
+    np.testing.assert_array_equal(res.reference_connected_component.values, [0, 1, 2])
