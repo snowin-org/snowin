@@ -25,12 +25,13 @@ SnowIn preserves coordinate order. Check coordinate values to see whether
 The Dataset also contains a scalar `spatial_ref` coordinate or variable. It
 holds a CF-style CRS description, such as `crs_wkt` and/or `epsg_code`.
 Science-grid variables have `grid_mapping="spatial_ref"` in their attributes
-and must share dimensions, coordinate values, shape, and grid mapping. The
-NISAR adapter may also retain the named `hydro_tropo` and `wet_tropo`
-correction fields on their native `radar_y`/`radar_x` grid, optionally with a
-`radar_height` dimension. Those adapter-owned fields have separate coordinates
-and are not phase-grid variables; scientific kernels must not combine them
-with phase until a caller explicitly maps them to a common grid.
+and must share dimensions, coordinate values, shape, and grid mapping. The NISAR adapter may also retain the named `hydro_tropo`, `wet_tropo`, and
+`solid_earth_tide` correction fields on their native `radar_y`/`radar_x` grid,
+optionally with a `radar_height` dimension. Those adapter-owned fields have
+separate coordinates and are not phase-grid variables; scientific kernels must
+not combine them with phase until a caller explicitly maps them to a common
+grid (for example via `interpolate_radar_grid_to_dem()` or
+`apply_phase_corrections()`).
 
 The `x` and `y` coordinates are cell centers. Their `units` attribute names
 the linear units of the declared CRS. A projected metre-based grid normally
@@ -135,28 +136,37 @@ pair. An adapter must read it from authoritative metadata or an explicit
 caller value before a scientific function runs. SnowIn does not use an
 approximate mission fallback.
 
-The NISAR GUNW adapter retains correction screens on their source grids. The
-ionosphere fields share the unwrapped-phase `y`/`x` grid. Hydrostatic and wet
-tropospheric screens use separate `radar_height`/`radar_y`/`radar_x`
-dimensions because their native radar grid may have a different resolution.
-The adapter exposes these fields for inspection but does not apply them.
-Callers who apply a correction screen must handle its units and sign and
-explicitly align it with the phase grid.
+The NISAR GUNW adapter retains correction screens on their source grids and
+stamps canonical `phase_difference_definition="reference_minus_secondary"` on
+delivered NISAR screens. The ionosphere fields share the unwrapped-phase `y`/`x`
+grid. Hydrostatic tropospheric (`hydro_tropo`), wet tropospheric (`wet_tropo`),
+and solid-Earth tide (`solid_earth_tide`) screens use separate
+`radar_height`/`radar_y`/`radar_x` dimensions because their native radar grid
+may have a different resolution. The adapter exposes these fields for inspection
+but does not apply them. Callers who apply a correction screen via
+`apply_phase_corrections()` must declare explicit `'subtract'` or `'add'`
+operations, verify units and `phase_difference_definition`, and provide a DEM
+for 3-D radar-grid interpolation.
 
 The following variables are optional and retain distinct scientific roles:
 
 | Variable | Units/type | Role |
 | --- | --- | --- |
 | `coherence` | dimensionless float | Coherence diagnostic; it is not itself a universal validity mask. |
-| `connected_component` | integer label | Product connected-component identity; label values must not be collapsed into a dominant-component assumption. |
+| `connected_component` | `int32` label | Product connected-component identity (`-1` decoded from product `_FillValue`, preserving `0` unconnected and `>= 1` labels intact without masking `phase`). Label values must not be collapsed into a dominant-component assumption. |
+| `connected_component_valid` | boolean | Opt-in support layer via `open_gunw(..., include_optional_support=True)` (`connected_component >= 1`; does not test same-component continuity with a reference station). |
 | `ionosphere` | `("y", "x")`, radians | GUNW ionospheric phase screen on the unwrapped-interferogram grid; exposed as a correction input and never applied automatically. |
 | `ionosphere_unc` | `("y", "x")`, radians | Uncertainty reported for the ionospheric phase screen. |
 | `hydro_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Hydrostatic tropospheric phase screen on the native radar grid. |
 | `wet_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Wet tropospheric phase screen on the native radar grid. |
+| `solid_earth_tide` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Slant-range solid-Earth tide phase screen (`slantRangeSolidEarthTidesPhase`) on the native radar grid. |
 | `phase_corrected` | `("y", "x")`, radians | Phase in the SnowIn convention after explicit `apply_phase_corrections()` operations; raw `phase` remains untouched. |
 | `water_mask` | boolean | GUNW WRS water flag (`True` where the decoded WRS water digit is non-zero; not a positive validity support layer). |
 | `product_valid` | boolean | Whether product support/validity is known for the sample. Absence means unknown, not valid. |
-| `geometry_valid` | boolean | Whether the selected incidence angle is finite and in `[0, pi/2)`; false samples have missing incidence and are excluded from dSWE. |
+| `land_valid` | boolean | Opt-in support layer via `open_gunw(..., include_optional_support=True)` (`product_valid & ~water_mask`). |
+| `geometry_valid` | boolean | Whether the selected incidence angle is finite and in `[0, pi/2)`; false samples (including active layover, shadow, and grazing pixels) have missing incidence and are excluded from dSWE. |
+| `layover_mask` | boolean | Opt-in terrain-geometry diagnostic via `add_gunw_incidence(..., include_terrain_geometry=True)` (`True` on pixels in active radar layover). |
+| `terrain_slope_cos` | `("y", "x")`, dimensionless `float32` | Opt-in terrain-geometry layer via `add_gunw_incidence(..., include_terrain_geometry=True)` giving `cos(slope) = n_U` of the local ENU terrain normal. |
 | `reference_supported` | boolean | Whether the sample has support for a declared reference operation. |
 | `temporal_path_supported` | boolean | Whether a cumulative result has a complete supported path. |
 | `evaluation_supported` | boolean | Whether independent evaluation data support the sample. |
@@ -175,8 +185,17 @@ Reference-phase outputs are optional and are not implicit quality masks:
 An auditable reference estimate may also carry a
 `reference_contributor` dimension containing observed phase, expected phase,
 weight, residual, weighted contribution, eligibility, exclusion reason, and
-contributor ID. These variables preserve how the scalar offset was estimated;
-they must not be collapsed into one undocumented scalar or universal mask.
+contributor ID. When `connected_component` is present on the pair (or passed
+explicitly), station extraction, snow-free referencing, and ramp estimation
+also record connected-component provenance (`connected_component`,
+`connected_component_unconnected`, `connected_component_mixed`,
+`reference_component_ids`, `reference_includes_unconnected_component`, and
+`reference_spans_multiple_components`) without silently dropping `cc == 0`
+pixels. Callers can chain referencing cleanly after `apply_phase_corrections()`
+or alongside `apply_reference_ramp()` via `phase_variable` and
+`output_variable`. These variables preserve how the offset or ramp was
+estimated; they must not be collapsed into one undocumented scalar or universal
+mask.
 
 Support variables are optional because an upstream product may not provide
 that kind of evidence. When present, they have dimensions `("y", "x")` and
@@ -214,7 +233,7 @@ its own name; SnowIn does not create a universal `quality_mask`.
 Support summaries distinguish supported samples from known samples so unknown
 evidence is not silently counted as false or true.
 
-## Dask-backed arrays
+## Dask-backed arrays and file-handle lifecycle
 
 Use `open_gunw(chunks=...)` to keep GUNW variables Dask-backed. Phase-to-dSWE
 retrievals, support composition, and temporal accumulation preserve Dask
@@ -223,6 +242,12 @@ memory. A reference estimate computes the contributor reduction needed for
 its scalar offset; the referenced phase raster can remain lazy. Local
 incidence is eager by default; `geometry_chunks` requests the optional
 chunked calculation when Dask is installed.
+
+Derived Datasets returned by `apply_phase_corrections()`, `reference_phase()`,
+`apply_reference_offset()`, `reference_to_snow_free_mask()`, and
+`apply_reference_ramp()` share refcounted close ownership with their parent
+GUNW Dataset: closing one derived Dataset releases only its own reference, so
+the underlying HDF5 handle stays open until the last live owner closes.
 
 ## CRS and grid checks
 
@@ -245,9 +270,14 @@ did before returning incidence on the phase grid.
 ## Reference and temporal output metadata
 
 A reference-phase result retains the method, offset and units, contributors,
-observations, weights, exclusions, support, and status. A temporal result
-retains the input edge order, path interval, missing-support handling, and
-support at each endpoint. These values remain available in the returned
+observations, weights, exclusions, connected-component provenance, support, and
+status. A temporal result retains the input edge order, path interval,
+missing-support handling, and support at each endpoint, while dropping
+single-edge provenance attributes (`reference_time`, `secondary_time`,
+`source_granule_id`, `reference_offset_rad`, `correction_history`, etc.) from
+`cumulative_dswe.attrs`. When `include_initial_epoch=True`, the initial epoch
+(`t0`) emits `0.0 m` / `True` only on pixels supported by edge 0 and `NaN` /
+`False` on unsupported pixels. These values remain available in the returned
 xarray object. The `phase_reference_estimate_details` attribute records the
 reference method, offset, status, and number of eligible contributors.
 

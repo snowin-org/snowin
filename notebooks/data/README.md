@@ -24,14 +24,12 @@ unwrapped grid.
 
 ## Data rights and attribution
 
-This crop is derived from the ASF-distributed NISAR sample product identified
-above. SnowIn's Apache-2.0 software license does not grant additional rights
-over the source data. Consult the source product's applicable data-use and
-redistribution terms, and retain its provenance when reusing the fixture.
-Redistribution rights for this specific sample must be confirmed before a
-formal archival release; public download access alone is not a license audit.
-If redistribution cannot be confirmed, replace the bundled fixture with a
-reproducible acquisition/cropping procedure or a synthetic example.
+This crop is derived from the publicly distributed ASF NISAR sample product
+identified above, published for learning the product format and developing
+workflows. SnowIn's Apache-2.0 software license applies to SnowIn source code
+and documentation and does not alter the terms of the underlying NASA/ASF
+sample data. Retain the source granule attribution and provenance above when
+reusing the fixture.
 
 SHA-256 of the crop:
 

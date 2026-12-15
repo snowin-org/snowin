@@ -61,14 +61,25 @@ Private helpers are not part of the supported API. Both root imports such as
 ## NISAR GUNW functions
 
 `open_gunw()` returns a Dataset with phase in the SnowIn convention, wavelength,
-acquisition times, and source metadata. It does not calculate incidence.
-`add_gunw_incidence()` calculates incidence from the GUNW and, for local
-incidence, a caller-prepared DEM. It adds incidence and geometry support to the
-same Dataset. See the [data model](../docs/data_model.md) for required
-variables and attributes.
+acquisition times, delivered phase screens (`ionosphere`, `ionosphere_unc`,
+`hydro_tropo`, `wet_tropo`, `solid_earth_tide`), decoded `connected_component`
+(`int32`, `-1` fill), and source metadata; pass `include_optional_support=True`
+to also attach canonical boolean `land_valid` and `connected_component_valid`
+support layers. It does not calculate incidence. `add_gunw_incidence()`
+calculates ENU terrain-local incidence (`incidence_source="dem_local"`, default)
+from the GUNW and a caller-prepared DEM (or ellipsoid incidence via
+`incidence_source="product_ellipsoid"`, defaulting to the height plane closest
+to `0 m`), using `vertical_correction_m` for orthometric DEMs and opt-in
+`include_terrain_geometry=True` to attach `layover_mask` and
+`terrain_slope_cos`. It adds incidence and geometry support to the same Dataset.
+See the [data model](../docs/data_model.md) for required variables and
+attributes.
 
-`add_gunw_incidence()` updates its target and returns that same Dataset. This
-keeps the `close()` callback for lazy GUNW file resources.
+`add_gunw_incidence()` updates its target and returns that same Dataset. Derived
+Datasets from `apply_phase_corrections()`, `reference_phase()`,
+`apply_reference_offset()`, `reference_to_snow_free_mask()`, and
+`apply_reference_ramp()` share refcounted `close()` ownership of lazy GUNW file
+handles.
 
 ## Scientific methods
 
@@ -82,10 +93,13 @@ Each dSWE equation has one explicit public function:
 All require `wavelength_m`; product adapters should obtain it from
 authoritative metadata when available. There is no generic model selector,
 sensor wavelength registry, or Leinss alias. Reference estimation requires
-explicit contributors or a manual offset. Support layers remain separately
-named and are combined only when the caller names them. Temporal accumulation
-accepts an explicitly ordered, contiguous chronological path. Each input dSWE
-variable must explicitly declare
+explicit contributors, a snow-free mask, a ramp, or a manual offset, and
+accepts `phase_variable` / `output_variable` so referencing composes cleanly
+after `apply_phase_corrections()` or alongside `apply_reference_ramp()`.
+Support layers remain separately named (`SUPPORT_CATEGORIES`, including
+`land_valid` and `connected_component_valid`) and are combined only when the
+caller names them. Temporal accumulation accepts an explicitly ordered,
+contiguous chronological path. Each input dSWE variable must explicitly declare
 `dswe_difference_definition="secondary_minus_reference"`, including schema 0.2
 pairs and edges without a schema label. Dataset-level metadata is insufficient;
 missing or unsupported definitions fail before accumulation. All retrieval
@@ -101,14 +115,13 @@ resample grids when needed.
 
 ## Phase contract compatibility (schema 0.2)
 
-Public function names remain unchanged. Phase now requires
+Public function names remain unchanged. Phase requires
 `phase_difference_definition="reference_minus_secondary"`; dSWE remains
 `SWE_secondary - SWE_reference`, explicitly recorded as
 `dswe_difference_definition="secondary_minus_reference"`. NISAR ingestion uses
 identity, while explicitly declared opposite numeric phase converts once at
 `normalize_gunw_pair`. Observed/expected reference contributors and offsets
-require the canonical convention. This is a breaking scientific contract change
-within the unreleased 0.1.0 package; package version alone cannot identify the
-old behavior. Pin the reviewed commit and inspect schema/provenance. See
-[the migration guide](../docs/phase_migration.md). Saved dSWE must not be
-implicitly inverted.
+require the canonical convention. Schema `0.2` replaced the pre-release schema
+`0.1` contract prior to `v0.1.0`; inspect schema and provenance when migrating
+pre-`v0.1.0` outputs. See [the migration guide](../docs/phase_migration.md).
+Saved dSWE must not be implicitly inverted.
