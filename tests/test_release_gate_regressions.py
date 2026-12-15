@@ -510,3 +510,21 @@ def test_validation_wkt_crs_and_chained_close_callback():
     assert closed_gc == []
     child.close()
     assert closed_gc == ["temp"]
+
+    # Simulate newer xarray.Dataset.copy(deep=False) aliasing source._close onto target
+    closed_alias: list[str] = []
+    parent = xr.Dataset({"v": ("x", [1.0])})
+    parent.set_close(lambda: closed_alias.append("shared"))
+    shallow_copy = xr.Dataset({"v": ("x", [1.0])})
+    shallow_copy.set_close(parent._close)
+    preserve_close_callback(parent, shallow_copy)
+    # Second-generation shallow copy aliasing an already-refcounted releaser
+    grandchild = xr.Dataset({"v": ("x", [1.0])})
+    grandchild.set_close(shallow_copy._close)
+    preserve_close_callback(shallow_copy, grandchild)
+    shallow_copy.close()
+    assert closed_alias == []
+    parent.close()
+    assert closed_alias == []
+    grandchild.close()
+    assert closed_alias == ["shared"]

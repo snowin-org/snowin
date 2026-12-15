@@ -261,6 +261,14 @@ def preserve_close_callback(source: xr.Dataset, target: xr.Dataset) -> xr.Datase
     """
     if target is source:
         return target
+    src_close: Any = getattr(source, "_close", None)
+    if src_close is None:
+        return target
+    # Newer xarray versions copy ``_close`` by reference inside Dataset.copy(deep=False).
+    # Clear an aliased callback on target first so source and target each acquire
+    # their own distinct refcounted releaser on the same underlying handle.
+    if getattr(target, "_close", None) is src_close:
+        target.set_close(None)
     src_handles = _extract_close_handles(source)
     if not src_handles:
         return target
