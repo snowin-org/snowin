@@ -16,6 +16,7 @@ from typing import Any, Literal
 import numpy as np
 import xarray as xr
 
+from .._phase_contract import PHASE_DEFINITION
 from .._precision import as_science_float
 from .._validation import (
     preserve_close_callback,
@@ -26,9 +27,10 @@ from .._validation import (
 from ._nisar_hdf5 import (
     IDENTIFICATION_GROUP,
     RADAR_GRID_GROUP,
+    _read_gunw_open_metadata,
     _read_radar_grid_incidence_plane,
     _read_radar_los,
-    read_attrs_hdf5,
+    read_gunw_center_frequency_hdf5,
     read_scalar_hdf5,
 )
 from .geometry import (
@@ -120,6 +122,13 @@ def _dataset_incidence_attrs(
     }
 
 
+def _validate_non_negative_wrs_block(values: np.ndarray) -> np.ndarray:
+    """Validate signed-integer WRS mask blocks eagerly or lazily under Dask."""
+    if bool(np.any(values < 0)):
+        raise ValueError("GUNW WRS mask must contain non-negative integer values")
+    return values
+
+
 def decode_gunw_wrs_mask(
     wrs_mask: xr.DataArray,
     *,
@@ -129,39 +138,46 @@ def decode_gunw_wrs_mask(
 
     The low byte of the NISAR GUNW ``mask`` layer encodes three decimal digits:
     water (hundreds), reference subswath (tens), and secondary subswath (ones).
-    Samples matching ``fill_value`` (or ``NaN`` when masked on load) or having
-    either subswath digit equal to zero are marked unsupported in
-    ``product_valid``. ``water_mask`` flags non-fill samples with a non-zero
-    water digit. Dask backing is preserved lazily when present.
+    Samples whose low byte matches ``fill_value`` (or ``NaN`` when masked on
+    load) or that have either subswath digit equal to zero are marked
+    unsupported in ``product_valid``. ``water_mask`` flags non-fill samples
+    with a non-zero water digit. Dask backing is preserved lazily when present,
+    and negative signed integers fail identically on eager and Dask inputs.
     """
     if not isinstance(wrs_mask, xr.DataArray):
         raise TypeError("wrs_mask must be an xarray.DataArray")
+    if isinstance(fill_value, (bool, np.bool_)) or not isinstance(
+        fill_value, (int, np.integer)
+    ):
+        raise TypeError("fill_value must be an integer in [0, 255]")
+    fill_int = int(fill_value)
+    if fill_int < 0 or fill_int > 255:
+        raise ValueError("fill_value must be an integer in [0, 255]")
     if wrs_mask.dtype.kind not in "iuf":
         raise TypeError("GUNW WRS mask must contain numeric integer or float values")
-    if (
-        wrs_mask.dtype.kind == "i"
-        and not hasattr(wrs_mask.data, "compute")
-        and bool(np.any(np.asarray(wrs_mask.data) < 0))
-    ):
-        raise ValueError("GUNW WRS mask must contain non-negative integer values")
+    if wrs_mask.dtype.kind == "i":
+        if hasattr(wrs_mask.data, "map_blocks"):
+            wrs_mask = wrs_mask.copy(
+                data=wrs_mask.data.map_blocks(
+                    _validate_non_negative_wrs_block, dtype=wrs_mask.dtype
+                )
+            )
+        else:
+            _validate_non_negative_wrs_block(np.asarray(wrs_mask.data))
 
     if wrs_mask.dtype.kind == "f":
         finite = np.isfinite(wrs_mask)
         non_negative = finite & (wrs_mask >= 0)
-        raw_int = wrs_mask.where(non_negative, float(fill_value)).astype(np.uint64)
+        raw_int = wrs_mask.where(non_negative, float(fill_int)).astype(np.uint64)
     else:
-        non_negative = (
-            wrs_mask >= 0
-            if wrs_mask.dtype.kind == "i"
-            else xr.ones_like(wrs_mask, dtype=bool)
-        )
-        raw_int = wrs_mask.where(non_negative, fill_value).astype(np.uint64)
+        non_negative = xr.ones_like(wrs_mask, dtype=bool)
+        raw_int = wrs_mask.astype(np.uint64)
 
     low_byte = np.bitwise_and(raw_int, np.uint64(0xFF))
     water_digit = low_byte // np.uint64(100)
     reference_subswath = (low_byte // np.uint64(10)) % np.uint64(10)
     secondary_subswath = low_byte % np.uint64(10)
-    not_fill = non_negative & (raw_int != np.uint64(fill_value))
+    not_fill = non_negative & (low_byte != np.uint64(fill_int))
 
     product_valid = (
         not_fill & (reference_subswath > 0) & (secondary_subswath > 0)
@@ -188,15 +204,83 @@ def decode_gunw_wrs_mask(
     return product_valid, water_mask
 
 
-def read_gunw_wavelength_m(
-    gunw_file: str | Path,
+def _decode_connected_components(
+    variable: xr.DataArray,
     *,
-    frequency: str = "frequencyA",
+    y_coord: xr.DataArray,
+    x_coord: xr.DataArray,
+) -> xr.DataArray:
+    """Decode NISAR connectedComponents into int32 with -1 fill, preserving 0 and >=1."""
+    raw_fill = variable.attrs.get("_FillValue")
+    if raw_fill is None:
+        raw_fill = variable.encoding.get("_FillValue")
+
+    fill_scalar: int | float | None = None
+    if raw_fill is not None:
+        try:
+            as_float = float(np.asarray(raw_fill).reshape(-1)[0])
+        except (TypeError, ValueError, IndexError):
+            as_float = math.nan
+        if math.isfinite(as_float):
+            fill_scalar = (
+                int(as_float)
+                if variable.dtype.kind in "iu" and float(int(as_float)) == as_float
+                else as_float
+            )
+
+    aligned = xr.DataArray(
+        variable.data,
+        dims=("y", "x"),
+        coords={"y": y_coord, "x": x_coord},
+        name="connected_component",
+    )
+    if variable.dtype.kind == "f":
+        is_fill = ~np.isfinite(aligned)
+        if fill_scalar is not None:
+            is_fill = is_fill | (aligned == fill_scalar)
+        decoded = xr.where(
+            is_fill, np.int32(-1), aligned.where(~is_fill, 0).astype(np.int32)
+        ).astype(np.int32)
+    elif fill_scalar is not None:
+        is_fill = aligned == fill_scalar
+        decoded = xr.where(
+            is_fill, np.int32(-1), aligned.where(~is_fill, 0).astype(np.int32)
+        ).astype(np.int32)
+    else:
+        decoded = aligned.astype(np.int32)
+
+    layer_attrs = _serializable_attrs(variable.attrs)
+    layer_attrs.pop("_FillValue", None)
+    layer_attrs.update(
+        {
+            "units": "1",
+            "long_name": "unwrapper connected component label",
+            "definition": (
+                "integer connected-component label (-1 fill/missing, 0 unconnected, "
+                ">= 1 connected component)"
+            ),
+            "fill_value": -1,
+            "source_variable": "connectedComponents",
+            "grid_mapping": "spatial_ref",
+        }
+    )
+    if fill_scalar is not None:
+        layer_attrs["source_fill_value"] = (
+            int(fill_scalar)
+            if isinstance(fill_scalar, (int, np.integer))
+            else float(fill_scalar)
+        )
+    decoded.attrs = layer_attrs
+    return decoded.rename("connected_component")
+
+
+def _wavelength_from_center_frequency(
+    center_frequency: Any,
+    attrs: dict[str, Any],
+    *,
+    frequency: str,
 ) -> float:
-    """Resolve wavelength from the GUNW authoritative center-frequency field."""
     path = f"/science/LSAR/GUNW/grids/{frequency}/centerFrequency"
-    center_frequency = read_scalar_hdf5(gunw_file, path)
-    attrs = read_attrs_hdf5(gunw_file, path)
     if center_frequency is None:
         raise ValueError(f"GUNW center-frequency metadata is missing at {path}")
     frequency_units = attrs.get("units")
@@ -209,6 +293,20 @@ def read_gunw_wavelength_m(
         )
     frequency_hz = _positive_scalar("center_frequency_hz", center_frequency)
     return _SPEED_OF_LIGHT_M_S / frequency_hz
+
+
+def read_gunw_wavelength_m(
+    gunw_file: str | Path,
+    *,
+    frequency: str = "frequencyA",
+) -> float:
+    """Resolve wavelength from the GUNW authoritative center-frequency field."""
+    center_frequency, attrs = read_gunw_center_frequency_hdf5(
+        gunw_file, frequency=frequency
+    )
+    return _wavelength_from_center_frequency(
+        center_frequency, attrs, frequency=frequency
+    )
 
 
 def _open_nisar_gunw_layer(
@@ -255,12 +353,10 @@ def _open_nisar_gunw_layer(
         raise
 
 
-def _nisar_acquisition_time(path: Path, role: Literal["reference", "secondary"]) -> str:
-    """Read a NISAR UTC time, whose product format omits the timezone suffix."""
-    value = read_scalar_hdf5(
-        path,
-        f"{IDENTIFICATION_GROUP}/{role}ZeroDopplerStartTime",
-    )
+def _parse_nisar_acquisition_time(
+    value: Any, role: Literal["reference", "secondary"]
+) -> str:
+    """Parse a NISAR UTC time, whose product format omits the timezone suffix."""
     if value is None or str(value) in {"NaT", ""}:
         raise ValueError(f"GUNW is missing required {role} acquisition time metadata")
     text = str(value).strip()
@@ -285,21 +381,28 @@ def open_gunw(
     polarization: str | None = None,
     frequency: str = "frequencyA",
     chunks: dict[str, int] | str | None = "auto",
+    include_optional_support: bool = False,
     progress: bool = True,
 ) -> xr.Dataset:
     """Open a NISAR GUNW and preserve its delivered phase without calculating incidence.
 
     This fast product-inspection step opens the phase, coherence, connected
-    components, ionospheric screens, tropospheric screens, coordinates,
-    metadata, and wavelength. Radar-grid tropospheric screens retain their
-    native ``radar_height``, ``radar_y``, and ``radar_x`` dimensions because
-    they are not on the interferogram grid. Correction layers are exposed but
-    never applied. It deliberately does not download a DEM or read the
-    radar-grid LOS cube. Call
-    :func:`add_gunw_incidence` with the same explicit GUNW path when the
-    terrain-surface incidence angle is needed.
+    components (decoded to ``int32`` with ``-1`` fill while preserving ``0``
+    and ``>= 1`` without masking ``phase``), ionospheric screens, tropospheric
+    screens, solid-Earth tide screen (``solid_earth_tide``), coordinates,
+    metadata, and wavelength. Radar-grid screens retain their native
+    ``radar_height``, ``radar_y``, and ``radar_x`` dimensions because they are
+    not on the interferogram grid. Correction layers are exposed but never
+    applied. It deliberately does not download a DEM or read the radar-grid
+    LOS cube. Call :func:`add_gunw_incidence` with the same explicit GUNW path
+    when the terrain-surface incidence angle is needed.
 
-    ``chunks='auto'`` preserves lazy Dask-backed arrays.  Pass ``chunks=None``
+    Set ``include_optional_support=True`` to also expose opt-in boolean support
+    layers ``connected_component_valid`` (``connected_component >= 1``; does
+    not test reference-station component continuity) and ``land_valid``
+    (``product_valid & ~water_mask``).
+
+    ``chunks='auto'`` preserves lazy Dask-backed arrays. Pass ``chunks=None``
     for an eager read when Dask is not installed.
     """
     path = Path(gunw_file).expanduser().resolve()
@@ -346,6 +449,33 @@ def open_gunw(
             )
         raw_phase.attrs["units"] = phase_units
 
+        spatial_ref_attrs = _serializable_attrs(source_projection.attrs)
+        if "epsg_code" not in spatial_ref_attrs:
+            dataset_epsg = phase_ds.attrs.get("projection")
+            if dataset_epsg is not None:
+                spatial_ref_attrs["epsg_code"] = _serializable_attrs(
+                    {"epsg_code": dataset_epsg}
+                )["epsg_code"]
+        if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
+            try:
+                crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
+            except (TypeError, ValueError):
+                crs_wkt = None
+            if crs_wkt is not None:
+                spatial_ref_attrs["crs_wkt"] = crs_wkt
+        spatial_ref = xr.DataArray(
+            source_projection.data,
+            attrs=spatial_ref_attrs,
+            name="spatial_ref",
+        )
+        phase_epsg = resolve_epsg_code(spatial_ref)
+
+        open_metadata = _read_gunw_open_metadata(
+            path,
+            frequency=frequency,
+            read_center_frequency=(wavelength_m is None),
+        )
+
         additional: dict[str, xr.DataArray] = {}
         for source_name, snowin_name in {
             "coherenceMagnitude": "coherence",
@@ -359,6 +489,28 @@ def open_gunw(
                     raise ValueError(
                         f"GUNW {source_name} must use dimensions ('y', 'x')"
                     )
+                if snowin_name == "connected_component":
+                    decoded_cc = _decode_connected_components(
+                        variable,
+                        y_coord=raw_phase.coords["y"],
+                        x_coord=raw_phase.coords["x"],
+                    )
+                    additional[snowin_name] = decoded_cc
+                    if include_optional_support:
+                        cc_valid = (decoded_cc >= 1).rename("connected_component_valid")
+                        cc_valid.attrs = {
+                            "units": "1",
+                            "long_name": "pixel assigned to a positive connected component",
+                            "definition": (
+                                "True where connected_component >= 1 (excludes -1 fill "
+                                "and 0 unconnected pixels; does not test whether a "
+                                "pixel shares a component with a reference station)"
+                            ),
+                            "source_variable": "connectedComponents",
+                            "grid_mapping": "spatial_ref",
+                        }
+                        additional["connected_component_valid"] = cc_valid
+                    continue
                 layer_attrs = _serializable_attrs(variable.attrs)
                 layer_attrs.update(
                     {
@@ -368,6 +520,8 @@ def open_gunw(
                 )
                 if snowin_name in {"ionosphere", "ionosphere_unc"}:
                     layer_attrs["correction_status"] = "available_not_applied"
+                if snowin_name == "ionosphere":
+                    layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
                 additional[snowin_name] = xr.DataArray(
                     variable.data,
                     dims=("y", "x"),
@@ -397,6 +551,19 @@ def open_gunw(
             product_valid, water_mask = decode_gunw_wrs_mask(aligned_mask)
             additional["product_valid"] = product_valid
             additional["water_mask"] = water_mask
+            if include_optional_support:
+                land_valid = (product_valid & (~water_mask)).rename("land_valid")
+                land_valid.attrs = {
+                    "units": "1",
+                    "long_name": "valid non-water NISAR GUNW land support",
+                    "definition": (
+                        "True where product_valid is True and water_mask is False "
+                        "(False on fill, invalid subswath, and water pixels)"
+                    ),
+                    "source_variable": str(aligned_mask.name or "mask"),
+                    "grid_mapping": "spatial_ref",
+                }
+                additional["land_valid"] = land_valid
 
         radar_grid_path = "science/LSAR/GUNW/metadata/radarGrid"
         try:
@@ -404,10 +571,24 @@ def open_gunw(
         except KeyError:
             radar_grid = None
         if radar_grid is not None:
-            for source_name, snowin_name in {
+            radar_screen_map = {
                 "hydrostaticTroposphericPhaseScreen": "hydro_tropo",
                 "wetTroposphericPhaseScreen": "wet_tropo",
-            }.items():
+                "slantRangeSolidEarthTidesPhase": "solid_earth_tide",
+            }
+            has_radar_screen = any(name in radar_grid for name in radar_screen_map)
+            radar_grid_epsg = open_metadata["radar_grid_epsg"]
+            if (
+                has_radar_screen
+                and phase_epsg is not None
+                and radar_grid_epsg is not None
+                and radar_grid_epsg != phase_epsg
+            ):
+                raise ValueError(
+                    f"GUNW radarGrid CRS (EPSG:{radar_grid_epsg}) does not match "
+                    f"phase grid CRS (EPSG:{phase_epsg})"
+                )
+            for source_name, snowin_name in radar_screen_map.items():
                 if source_name not in radar_grid:
                     continue
                 variable = radar_grid[source_name]
@@ -444,6 +625,7 @@ def open_gunw(
                         "source_grid": "NISAR GUNW radarGrid",
                         "grid_mapping": "spatial_ref",
                         "correction_status": "available_not_applied",
+                        "phase_difference_definition": PHASE_DEFINITION,
                     }
                 )
                 additional[snowin_name] = xr.DataArray(
@@ -454,36 +636,8 @@ def open_gunw(
                     name=snowin_name,
                 )
 
-        spatial_ref_attrs = _serializable_attrs(source_projection.attrs)
-        if "epsg_code" not in spatial_ref_attrs:
-            dataset_epsg = phase_ds.attrs.get("projection")
-            if dataset_epsg is not None:
-                spatial_ref_attrs["epsg_code"] = _serializable_attrs(
-                    {"epsg_code": dataset_epsg}
-                )["epsg_code"]
-        if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
-            try:
-                crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
-            except (TypeError, ValueError):
-                crs_wkt = None
-            if crs_wkt is not None:
-                spatial_ref_attrs["crs_wkt"] = crs_wkt
-        spatial_ref = xr.DataArray(
-            source_projection.data,
-            attrs=spatial_ref_attrs,
-            name="spatial_ref",
-        )
-        granule_id = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/granuleId")
-        ident_metadata: dict[str, Any] = {}
-        for h5_key, attr_key in (
-            ("trackNumber", "track"),
-            ("frameNumber", "frame"),
-            ("orbitPassDirection", "orbit_pass_direction"),
-            ("lookDirection", "look_direction"),
-        ):
-            ident_val = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/{h5_key}")
-            if ident_val is not None:
-                ident_metadata[attr_key] = ident_val
+        granule_id = open_metadata["granule_id"]
+        ident_metadata = open_metadata["ident_metadata"]
         source_paths = {
             "phase": (
                 f"/science/LSAR/GUNW/grids/{frequency}/"
@@ -494,10 +648,21 @@ def open_gunw(
             ),
         }
         optional_layer_paths = {
+            "connected_component": (
+                f"/science/LSAR/GUNW/grids/{frequency}/"
+                f"unwrappedInterferogram/{pol}/connectedComponents"
+            ),
+            "connected_component_valid": (
+                f"/science/LSAR/GUNW/grids/{frequency}/"
+                f"unwrappedInterferogram/{pol}/connectedComponents"
+            ),
             "product_valid": (
                 f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
             ),
             "water_mask": (
+                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
+            ),
+            "land_valid": (
                 f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
             ),
             "ionosphere": (
@@ -515,11 +680,14 @@ def open_gunw(
             "wet_tropo": (
                 "/science/LSAR/GUNW/metadata/radarGrid/wetTroposphericPhaseScreen"
             ),
+            "solid_earth_tide": (
+                "/science/LSAR/GUNW/metadata/radarGrid/slantRangeSolidEarthTidesPhase"
+            ),
         }
         source_paths.update(
             {
-                name: path
-                for name, path in optional_layer_paths.items()
+                name: layer_path
+                for name, layer_path in optional_layer_paths.items()
                 if name in additional
             }
         )
@@ -538,17 +706,26 @@ def open_gunw(
             "incidence_angle_status": "not_computed",
             **ident_metadata,
         }
+        resolved_wavelength = (
+            _positive_scalar("wavelength_m", wavelength_m)
+            if wavelength_m is not None
+            else _wavelength_from_center_frequency(
+                open_metadata["center_frequency"],
+                open_metadata["center_frequency_attrs"],
+                frequency=frequency,
+            )
+        )
         result = _build_phase_normalized_dataset(
             raw_phase,
             spatial_ref,
             source_phase_difference_definition=NISAR_GUNW_SOURCE_PHASE_DEFINITION,
-            reference_time=_nisar_acquisition_time(path, "reference"),
-            secondary_time=_nisar_acquisition_time(path, "secondary"),
-            wavelength_m=(
-                _positive_scalar("wavelength_m", wavelength_m)
-                if wavelength_m is not None
-                else read_gunw_wavelength_m(path, frequency=frequency)
+            reference_time=_parse_nisar_acquisition_time(
+                open_metadata["reference_time"], "reference"
             ),
+            secondary_time=_parse_nisar_acquisition_time(
+                open_metadata["secondary_time"], "secondary"
+            ),
+            wavelength_m=resolved_wavelength,
             source_granule_id=str(granule_id) if granule_id is not None else None,
             additional_variables=additional,
             native_grid_dimensions={
@@ -556,7 +733,7 @@ def open_gunw(
                     ("radar_height", "radar_y", "radar_x"),
                     ("radar_y", "radar_x"),
                 )
-                for name in ("hydro_tropo", "wet_tropo")
+                for name in ("hydro_tropo", "wet_tropo", "solid_earth_tide")
             },
             source_metadata={**source_metadata, "correction_layers_applied": False},
         )

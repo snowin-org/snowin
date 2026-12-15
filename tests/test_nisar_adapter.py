@@ -868,6 +868,163 @@ def test_add_gunw_incidence_opt_in_terrain_geometry_and_no_attr_leaks(tmp_path):
         chunked.close()
 
 
+def test_open_gunw_solid_earth_tide_conncomp_fill_optional_support_and_single_open(
+    tmp_path, monkeypatch
+):
+    h5netcdf = pytest.importorskip("h5netcdf")
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("scipy")
+    pytest.importorskip("dask.array")
+    from snowin import apply_phase_corrections
+    from snowin.io import _nisar_hdf5
+
+    path = tmp_path / "test_gunw_pr16.h5"
+    _write_synthetic_gunw(h5netcdf, path, include_connected_components=False)
+    with h5py.File(path, "r+") as h5:
+        unw = h5["science/LSAR/GUNW/grids/frequencyA/unwrappedInterferogram"]
+        hh = unw["HH"]
+        y_scale = hh["yCoordinates"]
+        x_scale = hh["xCoordinates"]
+        # uint16 connectedComponents with NISAR _FillValue=65535, unconnected 0, and >=1
+        cc = hh.create_dataset(
+            "connectedComponents",
+            data=np.array([[0, 1], [2, 65535]], dtype=np.uint16),
+        )
+        cc.attrs["_FillValue"] = np.int64(65535)
+        cc.attrs["units"] = "1"
+        cc.dims[0].label = "y"
+        cc.dims[0].attach_scale(y_scale)
+        cc.dims[1].label = "x"
+        cc.dims[1].attach_scale(x_scale)
+
+        # WRS mask with valid land (11), water (111), upper-byte+fill ((1<<24)|255), invalid (10)
+        mask = unw.create_dataset(
+            "mask",
+            data=np.array([[11, 111], [(1 << 24) | 255, 10]], dtype=np.uint32),
+        )
+        mask.attrs["_FillValue"] = np.int64(255)
+        mask.dims[0].label = "y"
+        mask.dims[0].attach_scale(y_scale)
+        mask.dims[1].label = "x"
+        mask.dims[1].attach_scale(x_scale)
+
+        # Solid-Earth tide screen on radarGrid
+        rg = h5["science/LSAR/GUNW/metadata/radarGrid"]
+        tides = rg.create_dataset(
+            "slantRangeSolidEarthTidesPhase",
+            data=np.full((2, 2, 2), 0.15, dtype=np.float64),
+        )
+        tides.attrs["units"] = "radians"
+        tides.dims[0].label = "height"
+        tides.dims[0].attach_scale(rg["heightAboveEllipsoid"])
+        tides.dims[1].label = "y"
+        tides.dims[1].attach_scale(rg["yCoordinates"])
+        tides.dims[2].label = "x"
+        tides.dims[2].attach_scale(rg["xCoordinates"])
+
+        proj = rg.create_dataset("projection", data=np.uint32(32611))
+        proj.attrs["epsg_code"] = np.int64(32611)
+
+    # Count direct h5py.File opens made by SnowIn's _nisar_hdf5 module during open_gunw
+    open_calls = 0
+    orig_h5_file = h5py.File
+
+    def _counting_open(*args, **kwargs):
+        nonlocal open_calls
+        open_calls += 1
+        return orig_h5_file(*args, **kwargs)
+
+    class _CountingH5py:
+        def __getattr__(self, name):
+            if name == "File":
+                return _counting_open
+            return getattr(h5py, name)
+
+    monkeypatch.setattr(_nisar_hdf5, "_require_h5py", lambda: _CountingH5py())
+
+    pair_default = open_gunw(path, chunks=None, progress=False)
+    try:
+        assert open_calls == 1
+        assert "solid_earth_tide" in pair_default
+        assert pair_default["solid_earth_tide"].dtype == np.float32
+        assert pair_default["solid_earth_tide"].attrs[
+            "phase_difference_definition"
+        ] == ("reference_minus_secondary")
+        assert pair_default["ionosphere"].attrs["phase_difference_definition"] == (
+            "reference_minus_secondary"
+        )
+        assert "phase_difference_definition" not in pair_default["ionosphere_unc"].attrs
+        assert "connected_component_valid" not in pair_default
+        assert "land_valid" not in pair_default
+
+        # connected_component decodes 65535 -> -1 in int32, keeping 0 and >=1 intact
+        assert pair_default["connected_component"].dtype == np.int32
+        np.testing.assert_array_equal(
+            pair_default["connected_component"].values, [[0, 1], [2, -1]]
+        )
+        assert "_FillValue" not in pair_default["connected_component"].attrs
+        assert pair_default["connected_component"].attrs["fill_value"] == -1
+        # Phase is NOT masked by connected_component == 0 or fill
+        np.testing.assert_allclose(
+            pair_default["phase"].values, [[1.0, 2.0], [3.0, 4.0]]
+        )
+
+        # Apply solid_earth_tide cleanly through apply_phase_corrections
+        corr = apply_phase_corrections(
+            pair_default,
+            layers=("solid_earth_tide",),
+            operations={"solid_earth_tide": "subtract"},
+            dem=_synthetic_dem(),
+        )
+        np.testing.assert_allclose(
+            corr["phase_corrected"].values,
+            np.array([[0.85, 1.85], [2.85, 3.85]], dtype=np.float32),
+            atol=1e-6,
+        )
+        corr.close()
+    finally:
+        pair_default.close()
+
+    # Opt-in derived support layers + lazy Dask refcounted close lifecycle
+    pair_lazy = open_gunw(
+        path, chunks="auto", include_optional_support=True, progress=False
+    )
+    assert hasattr(pair_lazy["connected_component"].data, "chunks")
+    assert hasattr(pair_lazy["connected_component_valid"].data, "chunks")
+    assert hasattr(pair_lazy["land_valid"].data, "chunks")
+    np.testing.assert_array_equal(
+        pair_lazy["connected_component_valid"].compute().values,
+        [[False, True], [True, False]],
+    )
+    np.testing.assert_array_equal(
+        pair_lazy["land_valid"].compute().values,
+        [[True, False], [False, False]],
+    )
+    # Derive lazy corrected dataset, close parent first, and verify child still computes!
+    derived = apply_phase_corrections(
+        pair_lazy,
+        layers=("ionosphere",),
+        operations={"ionosphere": "subtract"},
+    )
+    pair_lazy.close()
+    np.testing.assert_allclose(
+        derived["phase_corrected"].compute().values,
+        [[0.9, 1.8], [2.7, 3.6]],
+        atol=1e-6,
+    )
+    derived.close()
+
+    # Mismatched radarGrid CRS is rejected during open_gunw when radar screens exist
+    bad_rg_path = tmp_path / "test_gunw_bad_rg_crs.h5"
+    _write_synthetic_gunw(h5netcdf, bad_rg_path)
+    with h5py.File(bad_rg_path, "r+") as h5:
+        rg = h5["science/LSAR/GUNW/metadata/radarGrid"]
+        proj = rg.create_dataset("projection", data=np.uint32(32613))
+        proj.attrs["epsg_code"] = np.int64(32613)
+    with pytest.raises(ValueError, match="radarGrid CRS"):
+        open_gunw(bad_rg_path, chunks=None, progress=False)
+
+
 def _write_synthetic_gunw(
     h5netcdf,
     path,

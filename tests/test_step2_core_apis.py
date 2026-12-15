@@ -131,10 +131,37 @@ def test_decode_gunw_wrs_mask_handles_int_float_upper_byte_and_dask():
     xr.testing.assert_equal(pv_d.compute(), pv)
     xr.testing.assert_equal(wm_d.compute(), wm)
 
-    # Negative ints fail loudly
+    # Upper-byte flags (e.g., bit 24 ionosphere flag or RSLC anomaly bits) on a
+    # low-byte fill pixel (255) must STILL decode as fill (not valid or water).
+    upper_fill = xr.DataArray(
+        np.array(
+            [[(1 << 24) | 255, (1 << 8) | 255, (1 << 24) | 11, (1 << 24) | 111]],
+            dtype=np.uint32,
+        ),
+        dims=("y", "x"),
+        name="mask",
+    )
+    pv_u, wm_u = decode_gunw_wrs_mask(upper_fill)
+    np.testing.assert_array_equal(pv_u.values, [[False, False, True, True]])
+    np.testing.assert_array_equal(wm_u.values, [[False, False, False, True]])
+    pv_ud, wm_ud = decode_gunw_wrs_mask(upper_fill.chunk({"x": 2}))
+    xr.testing.assert_equal(pv_ud.compute(), pv_u)
+    xr.testing.assert_equal(wm_ud.compute(), wm_u)
+
+    # Negative ints fail loudly on BOTH eager and Dask (lazily on compute)
     bad = xr.DataArray(np.array([[-1, 11]], dtype=np.int16), dims=("y", "x"))
     with pytest.raises(ValueError, match="non-negative"):
         decode_gunw_wrs_mask(bad)
+    pv_bad_d, _ = decode_gunw_wrs_mask(bad.chunk({"x": 1}))
+    assert isinstance(pv_bad_d.data, da.Array)
+    with pytest.raises(ValueError, match="non-negative"):
+        pv_bad_d.compute()
+
+    # Invalid fill_value rejected
+    with pytest.raises(TypeError, match="integer in \\[0, 255\\]"):
+        decode_gunw_wrs_mask(raw, fill_value=True)
+    with pytest.raises(ValueError, match="integer in \\[0, 255\\]"):
+        decode_gunw_wrs_mask(raw, fill_value=300)
 
 
 def test_open_gunw_ingests_wrs_mask_cross_pol_and_ident_metadata(tmp_path):
@@ -228,6 +255,8 @@ def test_attach_incidence_validates_and_preserves_close_callback():
         ready.geometry_valid.values, [[True, False], [True, True]]
     )
     ready.close()
+    assert closed == []
+    pair.close()
     assert closed == ["closed"]
 
     bad_crs_inc = inc.assign_coords(

@@ -16,6 +16,7 @@ from .._validation import (
     preserve_close_callback,
     resolve_epsg_code,
     validate_matching_spatial_ref,
+    validate_value_range,
 )
 from ..io.geometry import (
     _DEM_SOURCE_METADATA,
@@ -106,7 +107,11 @@ def apply_phase_corrections(
         vertical_correction_m
     )
     pair_epsg: int | None = None
-    corrected = as_science_float(phase)
+    corrected = validate_value_range(
+        phase,
+        name=phase_variable,
+        message=f"{phase_variable!r} values must be finite or NaN",
+    )
     interpolated_store: dict[str, xr.DataArray] = {}
     history: list[dict[str, object]] = []
 
@@ -118,6 +123,8 @@ def apply_phase_corrections(
                 f"correction layer {name!r} must declare radian units; "
                 f"got {layer_units!r}"
             )
+        if "phase_difference_definition" in layer.attrs:
+            require_canonical_phase(layer.attrs, f"correction layer {name!r}")
         if layer.dims == ("y", "x"):
             if layer.sizes != phase.sizes or not (
                 np.array_equal(layer.coords["y"].data, phase.coords["y"].data)
@@ -129,7 +136,11 @@ def apply_phase_corrections(
             validate_matching_spatial_ref(
                 phase, layer, label=f"correction layer {name!r}"
             )
-            aligned_layer = as_science_float(layer)
+            aligned_layer = validate_value_range(
+                layer,
+                name=name,
+                message=f"correction layer {name!r} values must be finite or NaN",
+            )
             grid_handling = "native_phase_grid"
         elif layer.dims in {
             ("radar_height", "radar_y", "radar_x"),
@@ -193,15 +204,19 @@ def apply_phase_corrections(
                             else None
                         ),
                     )
-            aligned_layer = interpolate_radar_grid_to_dem(
-                layer,
-                prepared_dem,
-                vertical_correction_m=prepared_vertical_correction,
-                epsg_code=pair_epsg,
-                dem_source=dem_source,
-                require_vertical_datum_match=require_vertical_datum_match,
-                geometry_chunks=geometry_chunks,
-                out_of_bounds=out_of_bounds,
+            aligned_layer = validate_value_range(
+                interpolate_radar_grid_to_dem(
+                    layer,
+                    prepared_dem,
+                    vertical_correction_m=prepared_vertical_correction,
+                    epsg_code=pair_epsg,
+                    dem_source=dem_source,
+                    require_vertical_datum_match=require_vertical_datum_match,
+                    geometry_chunks=geometry_chunks,
+                    out_of_bounds=out_of_bounds,
+                ),
+                name=name,
+                message=f"correction layer {name!r} values must be finite or NaN",
             )
             grid_handling = "interpolated_from_radar_grid"
             if store_interpolated_layers:
@@ -216,6 +231,11 @@ def apply_phase_corrections(
             corrected = as_science_float(corrected - aligned_layer)
         else:
             corrected = as_science_float(corrected + aligned_layer)
+        corrected = validate_value_range(
+            corrected,
+            name=output_variable,
+            message=f"{output_variable!r} values must be finite or NaN",
+        )
         history.append(
             {
                 "layer": name,

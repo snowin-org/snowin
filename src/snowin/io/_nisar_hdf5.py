@@ -69,6 +69,79 @@ def read_attrs_hdf5(nc_file: str | Path, dataset_path: str) -> dict[str, Any]:
         }
 
 
+def _read_gunw_center_frequency(h5: Any, frequency: str) -> tuple[Any, dict[str, Any]]:
+    """Read centerFrequency scalar and attributes from an open GUNW HDF5 handle."""
+    path = f"/science/LSAR/GUNW/grids/{frequency}/centerFrequency"
+    if path not in h5:
+        return None, {}
+    dataset = h5[path]
+    value = decode_hdf5_scalar(dataset[()])
+    attrs = {key: decode_hdf5_scalar(val) for key, val in dataset.attrs.items()}
+    return value, attrs
+
+
+def read_gunw_center_frequency_hdf5(
+    gunw_file: str | Path, *, frequency: str = "frequencyA"
+) -> tuple[Any, dict[str, Any]]:
+    """Read centerFrequency scalar and attrs in a single HDF5 file open."""
+    h5py = _require_h5py()
+    with h5py.File(Path(gunw_file), "r") as h5:
+        return _read_gunw_center_frequency(h5, frequency)
+
+
+def _read_gunw_open_metadata(
+    gunw_file: str | Path,
+    *,
+    frequency: str,
+    read_center_frequency: bool,
+) -> dict[str, Any]:
+    """Read all open_gunw scalar/CRS metadata in a single HDF5 file open."""
+    h5py = _require_h5py()
+    with h5py.File(Path(gunw_file), "r") as h5:
+
+        def _scalar(dataset_path: str) -> Any:
+            if dataset_path not in h5:
+                return None
+            return decode_hdf5_scalar(h5[dataset_path][()])
+
+        ident_metadata: dict[str, Any] = {}
+        for h5_key, attr_key in (
+            ("trackNumber", "track"),
+            ("frameNumber", "frame"),
+            ("orbitPassDirection", "orbit_pass_direction"),
+            ("lookDirection", "look_direction"),
+        ):
+            ident_val = _scalar(f"{IDENTIFICATION_GROUP}/{h5_key}")
+            if ident_val is not None:
+                ident_metadata[attr_key] = ident_val
+
+        center_frequency = None
+        center_frequency_attrs: dict[str, Any] = {}
+        if read_center_frequency:
+            center_frequency, center_frequency_attrs = _read_gunw_center_frequency(
+                h5, frequency
+            )
+
+        radar_grid_epsg = (
+            _read_radar_grid_epsg(h5[RADAR_GRID_GROUP])
+            if RADAR_GRID_GROUP in h5
+            else None
+        )
+        return {
+            "granule_id": _scalar(f"{IDENTIFICATION_GROUP}/granuleId"),
+            "ident_metadata": ident_metadata,
+            "reference_time": _scalar(
+                f"{IDENTIFICATION_GROUP}/referenceZeroDopplerStartTime"
+            ),
+            "secondary_time": _scalar(
+                f"{IDENTIFICATION_GROUP}/secondaryZeroDopplerStartTime"
+            ),
+            "center_frequency": center_frequency,
+            "center_frequency_attrs": center_frequency_attrs,
+            "radar_grid_epsg": radar_grid_epsg,
+        }
+
+
 def _dataset_fill_value(dataset: Any, h5py_module: Any) -> Any:
     """Return an explicitly declared HDF5 fill value, or None if only default."""
     if "_FillValue" in dataset.attrs:

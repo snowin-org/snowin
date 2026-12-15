@@ -108,3 +108,13 @@ def test_dask_support_rejects_nonbinary_values_when_computed():
         match=r"support layer 'product_valid'.*only 0, 1, or NaN",
     ):
         composed.compute()
+
+
+def test_canonical_support_categories_include_connected_component_and_land_valid():
+    support = build_support_dataset(
+        connected_component_valid=_layer([[True, False], [True, True]], name="cc"),
+        land_valid=_layer([[True, True], [False, True]], name="land"),
+        require_canonical_categories=True,
+    )
+    mask = compose_support_mask(support, ["connected_component_valid", "land_valid"])
+    np.testing.assert_array_equal(mask.values, [[True, False], [False, True]])

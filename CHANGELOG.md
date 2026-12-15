@@ -2,6 +2,29 @@
 
 ## 0.1.0 (unreleased)
 
+### NISAR screens, connected components, WRS mask, and close lifecycle
+
+- Expose `radarGrid/slantRangeSolidEarthTidesPhase` as `solid_earth_tide` in
+  `open_gunw`, stamp canonical `phase_difference_definition` on delivered NISAR
+  phase screens (`ionosphere`, `hydro_tropo`, `wet_tropo`, `solid_earth_tide`),
+  verify screen `phase_difference_definition` and reject `±Inf` in
+  `apply_phase_corrections`, validate `radarGrid` CRS in `open_gunw`, and
+  consolidate `open_gunw` HDF5 metadata reads into a single file open.
+- Decode `connectedComponents` `_FillValue` (e.g., `65535`) to `int32` with
+  `-1` fill while preserving `0` (unconnected) and `>= 1` labels without
+  masking `phase`.
+- Add `connected_component_valid` (`connected_component >= 1`; does not test
+  same-component continuity with a reference station) and `land_valid`
+  (`product_valid & ~water_mask`) to `SUPPORT_CATEGORIES` and expose them
+  opt-in via `open_gunw(..., include_optional_support=True)`.
+- Fix `decode_gunw_wrs_mask` to compare `fill_value` against the low byte so
+  upper-byte flags (e.g., Bit 24 ionosphere flag) on fill pixels remain masked,
+  and enforce negative signed-integer validation identically on eager and Dask
+  inputs.
+- Refcount `preserve_close_callback` (with `weakref.finalize` cleanup) so
+  closing one derived `Dataset` never closes a shared lazy HDF5 handle while
+  another live `Dataset` still references it.
+
 ### ENU terrain geometry, active layover, and radar-grid CRS
 
 - Transform projected-grid DEM gradients into local geographic ENU

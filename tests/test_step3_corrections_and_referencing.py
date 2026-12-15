@@ -378,9 +378,9 @@ def test_apply_phase_corrections_is_explicit_auditable_and_preserves_raw_and_clo
     assert [h["layer"] for h in history] == ["ionosphere", "hydro_tropo"]
     assert [h["operation"] for h in history] == ["subtract", "add"]
     corrected.close()
-    assert closed == ["ok"]
+    assert closed == []
 
-    # Fail-loud guards
+    # Fail-loud guards (pair remains usable while open)
     with pytest.raises(ValueError, match="operations must explicitly specify"):
         apply_phase_corrections(pair, layers=("ionosphere",), operations={})
     with pytest.raises(ValueError, match="requires a prepared DEM"):
@@ -391,6 +391,55 @@ def test_apply_phase_corrections_is_explicit_auditable_and_preserves_raw_and_clo
         apply_phase_corrections(
             pair, layers="ionosphere", operations={"ionosphere": "subtract"}
         )
+
+    # Conflicting phase_difference_definition on correction layer is rejected.
+    bad_def_pair = pair.assign(
+        ionosphere=pair.ionosphere.assign_attrs(
+            phase_difference_definition="secondary_minus_reference"
+        )
+    )
+    with pytest.raises(ValueError, match="reference_minus_secondary"):
+        apply_phase_corrections(
+            bad_def_pair,
+            layers=("ionosphere",),
+            operations={"ionosphere": "subtract"},
+        )
+
+    # +/-Inf in phase or correction layer is rejected (eager and lazy Dask).
+    inf_iono = pair.assign(
+        ionosphere=pair.ionosphere.copy(data=np.full((4, 4), np.inf, dtype=np.float32))
+    )
+    with pytest.raises(ValueError, match="finite or NaN"):
+        apply_phase_corrections(
+            inf_iono,
+            layers=("ionosphere",),
+            operations={"ionosphere": "subtract"},
+        )
+    inf_phase = pair.assign(
+        phase=pair.phase.copy(data=np.full((4, 4), -np.inf, dtype=np.float32))
+    )
+    with pytest.raises(ValueError, match="finite or NaN"):
+        apply_phase_corrections(
+            inf_phase,
+            layers=("ionosphere",),
+            operations={"ionosphere": "subtract"},
+        )
+    da = pytest.importorskip("dask.array")
+    lazy_inf = pair.assign(
+        ionosphere=pair.ionosphere.copy(
+            data=da.from_array(np.full((4, 4), np.inf, dtype=np.float32), chunks=(2, 2))
+        )
+    )
+    lazy_out = apply_phase_corrections(
+        lazy_inf, layers=("ionosphere",), operations={"ionosphere": "subtract"}
+    )
+    assert hasattr(lazy_out.phase_corrected.data, "chunks")
+    with pytest.raises(ValueError, match="finite or NaN"):
+        lazy_out.phase_corrected.compute()
+    lazy_out.close()
+
+    pair.close()
+    assert closed == ["ok"]
 
 
 def test_extract_station_contributors_end_to_end_with_forward_phase_and_lonlat():
