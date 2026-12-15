@@ -11,10 +11,11 @@ from .._phase_contract import PHASE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from .._validation import preserve_close_callback, validate_finite_scalar
 from ._validate_reference import (
-    ANGLE_UNITS,
     REFERENCE_CONTRIBUTOR_DIM,
     contributor_inputs,
     require_pair,
+    require_radian_units,
+    summarize_connected_components,
 )
 
 MANUAL_OFFSET_METHOD = "manual_offset"
@@ -98,6 +99,7 @@ def offset_estimate(
     weight_role: str | None = None,
     contributor_vars: dict[str, xr.DataArray] | None = None,
     coords: dict[str, object] | None = None,
+    extra_attrs: dict[str, object] | None = None,
 ) -> xr.Dataset:
     """Build the reference-estimate Dataset that apply_reference_offset reads."""
     attrs: dict[str, object] = {
@@ -111,6 +113,8 @@ def offset_estimate(
         attrs["reference_weight_role"] = weight_role
     attrs["reference_contributor_count"] = contributor_count
     attrs["reference_eligible_count"] = eligible_count
+    if extra_attrs:
+        attrs.update(extra_attrs)
 
     result = xr.Dataset(
         {
@@ -137,6 +141,7 @@ def estimate_reference_offset(
     *,
     contributor_id: xr.DataArray | None = None,
     exclusion_reason: xr.DataArray | None = None,
+    connected_component: xr.DataArray | None = None,
     method: str = COHERENCE_WEIGHTED_METHOD,
     offset_rad: float | None = None,
 ) -> xr.Dataset:
@@ -185,8 +190,20 @@ def estimate_reference_offset(
             weight_role="not_used_manual",
         )
 
-    observed, expected, weight, identifiers, caller_reasons = contributor_inputs(
-        observed_phase, expected_phase, weights, contributor_id, exclusion_reason
+    (
+        observed,
+        expected,
+        weight,
+        identifiers,
+        caller_reasons,
+        component_da,
+    ) = contributor_inputs(
+        observed_phase,
+        expected_phase,
+        weights,
+        contributor_id,
+        exclusion_reason,
+        connected_component=connected_component,
     )
 
     # First failing check names the exclusion; a caller exclusion takes precedence
@@ -238,6 +255,11 @@ def estimate_reference_offset(
         "reference_exclusion_reason": reasons,
         "reference_caller_exclusion_reason": caller_reasons,
     }
+    component_attrs: dict[str, object] | None = None
+    if component_da is not None:
+        contributor_vars["reference_connected_component"] = component_da
+        eligible_cc = _values(component_da)[eligible_mask]
+        component_attrs = summarize_connected_components(eligible_cc)
     result = offset_estimate(
         method=method,
         offset=offset,
@@ -254,6 +276,7 @@ def estimate_reference_offset(
                 np.arange(observed.sizes[REFERENCE_CONTRIBUTOR_DIM]),
             )
         },
+        extra_attrs=component_attrs,
     )
     for name in (
         "reference_observed_phase",
@@ -269,17 +292,19 @@ def estimate_reference_offset(
 def apply_reference_offset(
     pair: xr.Dataset,
     estimate: xr.Dataset,
+    *,
+    phase_variable: str = "phase",
+    output_variable: str = "phase_referenced",
 ) -> xr.Dataset:
-    """Apply an estimated reference offset to a pair Dataset.
+    """Apply an estimated reference offset to ``pair[phase_variable]``.
 
     The phase, contributors, and offset must use reference-minus-secondary.
     Subtraction preserves dSWE = SWE_secondary - SWE_reference.
     """
-    phase = require_pair(pair)
-    if phase.attrs.get("units") not in ANGLE_UNITS:
-        raise ValueError("pair phase must declare radians in its units metadata")
+    phase = require_pair(pair, phase_variable)
+    require_radian_units(phase, f"pair {phase_variable}")
     require_canonical_phase(pair.attrs, "pair")
-    require_canonical_phase(phase.attrs, "pair phase")
+    require_canonical_phase(phase.attrs, f"pair {phase_variable}")
     if not isinstance(estimate, xr.Dataset):
         raise TypeError("estimate must be an xarray.Dataset")
     missing = {"reference_offset_rad", "reference_eligible_count"}.difference(
@@ -289,8 +314,7 @@ def apply_reference_offset(
         raise ValueError(f"reference estimate is missing {sorted(missing)}")
     require_canonical_phase(estimate.attrs, "reference estimate")
     require_canonical_phase(estimate["reference_offset_rad"].attrs, "reference offset")
-    if estimate["reference_offset_rad"].attrs.get("units") not in ANGLE_UNITS:
-        raise ValueError("reference offset must declare radians")
+    require_radian_units(estimate["reference_offset_rad"], "reference offset")
 
     phase = as_science_float(phase)
     offset = _scalar_value(as_science_float(estimate["reference_offset_rad"]))
@@ -302,10 +326,11 @@ def apply_reference_offset(
     )
     referenced = (
         phase - _f32(offset) if supported else xr.full_like(phase, np.nan)
-    ).rename("phase_referenced")
+    ).rename(output_variable)
     referenced.attrs = {
         **phase.attrs,
         "units": "rad",
+        "source_phase_variable": phase_variable,
         "phase_reference_method": method,
         "reference_offset_rad": offset,
         "reference_status": status,
@@ -315,8 +340,8 @@ def apply_reference_offset(
     for name, variable in result.data_vars.items():
         if name != "spatial_ref" and variable.dtype.kind == "f":
             result[name] = as_science_float(variable)
-    result["phase"] = phase
-    result["phase_referenced"] = referenced
+    result[phase_variable] = phase
+    result[output_variable] = referenced
     result["reference_estimate_supported"] = xr.DataArray(
         bool(supported),
         attrs={
@@ -330,6 +355,15 @@ def apply_reference_offset(
         "offset_rad": offset,
         "eligible_count": eligible_count,
     }
+    component_provenance = {
+        key: estimate.attrs[key]
+        for key in (
+            "reference_component_ids",
+            "reference_includes_unconnected_component",
+            "reference_spans_multiple_components",
+        )
+        if key in estimate.attrs
+    }
     result.attrs = {
         **pair.attrs,
         "phase_reference_method": method,
@@ -341,6 +375,8 @@ def apply_reference_offset(
             "reference_contributor_count", 0
         ),
         "phase_reference_estimate_details": json.dumps(details, sort_keys=True),
+        "reference_source_phase_variable": phase_variable,
+        **component_provenance,
     }
     # Carry the estimate's audit variables onto the pair
     for name, variable in estimate.data_vars.items():
@@ -359,16 +395,20 @@ def reference_phase(
     *,
     contributor_id: xr.DataArray | None = None,
     exclusion_reason: xr.DataArray | None = None,
+    connected_component: xr.DataArray | None = None,
     method: str = COHERENCE_WEIGHTED_METHOD,
     offset_rad: float | None = None,
+    phase_variable: str = "phase",
+    output_variable: str = "phase_referenced",
 ) -> xr.Dataset:
     """Estimate and apply an explicit xarray-native phase reference.
 
     For contributor methods, the caller supplies reference observations,
     expected phase, and support weights.  ``method='manual_offset'`` instead
-    accepts ``offset_rad`` directly.  This keeps station data access, date
-    matching, snow-model choices, and study allowlists outside SnowIn while
-    making every phase calibration auditable.
+    accepts ``offset_rad`` directly.  Pass ``phase_variable`` /
+    ``output_variable`` to compose cleanly after
+    :func:`snowin.apply_phase_corrections` or alongside
+    :func:`snowin.reference.apply_reference_ramp`.
     """
     estimate = estimate_reference_offset(
         observed_phase,
@@ -376,10 +416,16 @@ def reference_phase(
         weights,
         contributor_id=contributor_id,
         exclusion_reason=exclusion_reason,
+        connected_component=connected_component,
         method=method,
         offset_rad=offset_rad,
     )
-    return apply_reference_offset(pair, estimate)
+    return apply_reference_offset(
+        pair,
+        estimate,
+        phase_variable=phase_variable,
+        output_variable=output_variable,
+    )
 
 
 __all__ = [
