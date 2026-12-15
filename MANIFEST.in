@@ -5,6 +5,7 @@ include docs/*.md
 include docs/*.csv
 include notebooks/03_nisar_pytools_search_and_snowin.ipynb
 include scripts/download_nisar_gunw.py
+include scripts/sync_zotero_literature.py
 include scripts/wheel_smoke.py
 graft tests
 prune tests/__pycache__
