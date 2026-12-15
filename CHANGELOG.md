@@ -124,8 +124,10 @@ schema version `0.2` and canonical `Float32` science arrays.
   distributions (`MANIFEST.in`) so the test suite passes from an unpacked
   `sdist`, and guard `release.yml` against non-tag PyPI workflow dispatches.
 - Fix the Hoppinen et al. (2024) DOI link (`10.5194/tc-18-575-2024`) in
-  `docs/scientific_sources.md` and update documentation for `oveisgharan_2026`,
-  forward phase models, and `apply_phase_corrections`.
+  `docs/scientific_sources.md`, update documentation for `oveisgharan_2026`,
+  forward phase models, and `apply_phase_corrections`, and add a curated
+  108-study InSAR seasonal snow bibliography (`docs/insar_swe_literature.md`
+  and `docs/insar_swe_literature.csv`, 1999–2026).
 
 ### Phase referencing input checks
 

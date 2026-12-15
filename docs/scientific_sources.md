@@ -3,6 +3,10 @@
 This page identifies the publications behind the selectable SnowIn retrieval
 and density/permittivity formulations. Equations are implemented independently
 in SnowIn. Phase and dSWE orientation follow the [SnowIn phase convention](scientific_conventions.md).
+For a comprehensive, reverse-chronological bibliography of 108 InSAR and
+phase-based seasonal snow studies (1999–2026), see
+[InSAR & Phase-Based Seasonal Snow (SWE) Literature](insar_swe_literature.md)
+(also available as [`insar_swe_literature.csv`](insar_swe_literature.csv)).
 
 ## Phase-to-dSWE retrievals
 
