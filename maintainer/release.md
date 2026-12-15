@@ -1,103 +1,74 @@
-# Independent acceptance review and release sequence
+# Release procedure (`v0.1.0` and subsequent tags)
 
-SnowIn remains pre-0.1 until Zach and Ross have independently run and reviewed
-the current commit. The next step is acceptance review, not release packaging.
+This document defines the release checklist for tagging, archiving, and
+optionally publishing SnowIn releases from a clean, verified `main` commit.
 
-## Zach and Ross acceptance review
+## Pre-tag verification checklist
 
-Each reviewer should independently clone or fetch the current SnowIn commit,
-create a fresh environment, install the package with the `nisar`, `geometry`,
-and `dask` extras plus development and notebook tools, and run the automated
-checks documented in [development](development.md). Each reviewer should then:
+1. Start from a clean `main` or release-prep branch and confirm the target
+   commit has all automated GitHub Actions checks green.
+2. Confirm supported Dataset variables, attributes, schema version (`0.2`), and
+   public API documentation (`README.md`, `docs/*.md`, `maintainer/public_api.md`).
+3. Run tests, coverage (`>= 85%`), Ruff, package build, wheel smoke checks, and
+   all three worked notebooks (synthetic, bundled ASF sample, and real NISAR
+   GUNW + NISAR DEM when available):
 
-1. Run Notebook 01 and confirm it remains synthetic and offline.
-2. Run Notebook 02 in bundled-sample mode.
-3. Run Notebook 02 with a real NISAR GUNW and matching NISAR-modified
-   Copernicus DEM, when suitable data are available.
-4. Inspect phase orientation, incidence geometry, DEM vertical-reference
-   metadata, and dSWE sign and magnitude.
-5. Compare results with an independent trusted implementation or calculation,
-   rather than only with output derived from SnowIn.
-6. Report unexpected behavior and observations that need resolving.
+   ```bash
+   pytest -q --cov=snowin --cov-report=term-missing --cov-report=xml
+   ruff check .
+   ruff format --check .
+   python -m build
+   python -m twine check dist/*
+   git diff --check
+   ```
 
-Do not add private data paths, credentials, or large research products to the
-repository. A Colorado acceptance case can be used when it is already
-available to the reviewer.
+4. Synchronize version, authors, release date, and notes across
+   `pyproject.toml`, `snowin.__version__`, `CHANGELOG.md`, `CITATION.cff`, and
+   `README.md`. Confirm Python (`>=3.12`), runtime dependency floors, and
+   Apache-2.0 license files.
+5. Install the built wheel into a clean temporary virtual environment with base
+   dependencies and run `scripts/wheel_smoke.py` to confirm imports, Float32
+   retrieval accuracy, and clear optional-extra errors.
+6. Confirm the repository and built `sdist`/`wheel` contain no credentials,
+   private data paths, caches, or untracked build artifacts.
 
-## Deferred release checklist
+## Tagging, GitHub Release, Zenodo, and PyPI
 
-Only after both reviews are complete and their findings are resolved should a
-separate release decision and packaging task begin. That later task should:
+1. Create and push an annotated version tag at the reviewed `main` commit
+   matching `pyproject.toml` (e.g., `git tag -a v0.1.0 -m "SnowIn v0.1.0"` and
+   `git push origin v0.1.0`). Pushing a `v*` tag automatically builds and
+   uploads distribution artifacts via `.github/workflows/release.yml`.
+2. Ensure [Zenodo](https://zenodo.org/) GitHub integration is enabled for
+   `snowin-org/snowin` (using `CITATION.cff` as the metadata source), then
+   publish the GitHub Release from the tag with matching `CHANGELOG.md` notes.
+3. Verify the Zenodo deposit, creators (Jack Tarricone and Zachary Hoppinen),
+   Apache-2.0 license, and minted version-specific DOI. Cite that version DOI in
+   manuscripts, and add confirmed DOI links to `README.md` / `CITATION.cff` on
+   `main` in a follow-up commit without rewriting the release tag.
+4. Publish the checked `sdist` and `wheel` to PyPI via an explicit
+   **Actions → Release → Run workflow** dispatch on the `v0.1.0` tag with
+   `publish_pypi=true` (requires PyPI Trusted Publishing configured for
+   `snowin-org/snowin`, workflow `release.yml`, environment `pypi`). Verify
+   installation in a clean environment (`pip install snowin`).
+5. Submit a `conda-forge` staged-recipes feedstock PR (`noarch: python`, core
+   dependencies `numpy`, `xarray`) once the PyPI `sdist` is live.
 
-1. Start from a clean main or release branch and confirm the reviewed commit.
-2. Review the supported Dataset variables, attributes, and public API for the
-   release; record the schema version.
-3. Run tests, coverage, Ruff, package build, wheel smoke checks, and worked
-   notebooks from the release environment. Run documentation-site checks if
-   the deferred documentation site has been reinstated.
-4. Check the version in pyproject.toml, snowin.__version__, CHANGELOG.md, and
-   CITATION.cff. Confirm Python and runtime dependency floors and license data.
-5. Build the sdist and wheel with python -m build; inspect their contents and
-   run python -m twine check dist/*.
-6. Install the wheel in a new temporary environment with base dependencies.
-   Check imports, a synthetic dSWE call, and useful optional-extra errors.
-7. Create and push an annotated version tag at the reviewed commit.
-8. Create the GitHub Release from that tag with the matching changelog notes.
-9. Verify the Zenodo archive, metadata, and version-specific DOI as described
-   below. Cite the exact archived software version in the manuscript.
-10. Optionally publish the checked sdist and wheel to PyPI using the explicit
-    Release workflow dispatch on the version tag after configuring Trusted
-    Publishing. Verify the published install and documentation links.
-11. Begin conda-forge packaging as a separate recipe and review, if desired.
+## Authorship, licensing, and archive hygiene
 
-Keep credentials out of this repository. Describe pairwise and cumulative
-dSWE as changes relative to a radar epoch, not as absolute SWE.
-
-## Institutional and licensing checks before archiving
-
-- [ ] Confirm IP ownership and release authority with the applicable award
-  administrator and technology transfer office (UMD/ESSIC and NASA as
-  applicable). Review award and contributor terms, applicability of the UMD
-  blanket IP waiver, and NASA invention reporting or software release
-  requirements. Record nonpublic approvals internally.
-- [ ] Confirm software authorship, contributor authorization, funding
-  acknowledgments and required third-party notices. Add NOTICE only where
-  appropriate; do not assert unverified ownership.
-- [ ] Audit dependency licenses and any vendored material. Confirm
-  redistribution rights for the [bundled ASF sample crop](../notebooks/data/README.md).
-  If rights cannot be confirmed, replace the fixture or provide a reproducible
-  acquisition procedure.
-- [ ] Review the complete archive for secrets, unnecessary artifacts and
-  data redistribution restrictions.
-- [ ] Validate CITATION.cff; synchronize authors, version, and actual release
-  date with package metadata and changelog. Do not invent a DOI or release date.
-
-Institutional references: [NASA software release policy](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_2210_001E_&page_name=main),
-[NASA science information policy](https://science.nasa.gov/researchers/science-information-policy/),
-[NASA invention reporting](https://invention.nasa.gov/),
-[UMD intellectual property policy](https://policies.umd.edu/research/university-of-maryland-intellectual-property-policy),
-and [UMD IP waiver guidance](https://ora.umd.edu/sponsored-research-toolbox/um-resources/intellectual-property-ip-policy-waivers).
-These references do not establish authorization for a specific award or contribution.
-
-## Zenodo and manuscript submission
-
-- [ ] Sign in to [Zenodo](https://zenodo.org/), link ORCID, and enable
-  snowin-org/snowin in [GitHub integration settings](https://zenodo.org/account/settings/github/).
-  Organization authorization may be required.
-- [ ] Maintain CITATION.cff as the archive metadata source unless specific
-  Zenodo metadata requirements warrant a .zenodo.json override.
-- [ ] Publish the authorized GitHub release from the independently reviewed
-  commit, with a tag matching the package version (e.g. v0.1.0).
-- [ ] Verify the Zenodo deposit, creators, license and version-specific DOI.
-  Cite that DOI in the manuscript; use the concept DOI for general project
-  references where appropriate. Add confirmed DOI links to README and citation
-  metadata on the development branch without rewriting the release tag.
-- [ ] Archive manuscript-specific analysis separately, with the exact SnowIn
-  version or commit, dependency environment, input provenance, processing
-  configuration and figure-generation instructions.
+- **Authors:** Jack Tarricone (`0000-0001-9499-3354`) and Zachary Hoppinen
+  (`0000-0003-0916-7774`), synchronized across `pyproject.toml`,
+  `CITATION.cff`, and `README.md`.
+- **License & sample data:** Source code and project-authored documentation are
+  licensed under Apache-2.0 (`LICENSE`). The bundled ASF sample crop in
+  `notebooks/data/nisar_sample_gunw_crop.h5` retains its full provenance and
+  SHA-256 record in [`notebooks/data/README.md`](../notebooks/data/README.md)
+  and is cleared for redistribution as a format-demonstration fixture.
+- **Manuscript reproducibility:** Archive study-specific analysis repositories
+  separately, pinning the exact released `snowin` version (e.g.,
+  `snowin==0.1.0`) or commit SHA, dependency environment, input provenance, and
+  figure-generation instructions. Describe pairwise and cumulative dSWE as
+  changes relative to a radar epoch, not as absolute SWE.
 
 GitHub/Zenodo archiving does not require PyPI publication. Version tags build
-distributions automatically; publishing to PyPI requires an explicit workflow
-dispatch on the intended tag with publish_pypi enabled and Trusted Publishing
-configured. Do not mark external approvals, acceptance reviews or archiving
-complete until verified.
+distributions automatically; publishing to PyPI remains an explicit maintainer
+workflow dispatch on the version tag with `publish_pypi` enabled.

@@ -1,12 +1,17 @@
 # SnowIn notebooks
 
 1. [`01_core_snowin_workflow.ipynb`](01_core_snowin_workflow.ipynb) demonstrates
-   the synthetic Xarray workflow with NumPy and Xarray.
+   the synthetic xarray workflow with NumPy and xarray: contributor-based phase
+   referencing, named support composition, pairwise ΔSWE from referenced phase,
+   and chronological accumulation (`include_initial_epoch=True`).
 2. [`02_real_nisar_gunw_workflow.ipynb`](02_real_nisar_gunw_workflow.ipynb)
-   reads the bundled GUNW crop and uses its ellipsoid incidence. For
-   terrain-local incidence, set `SNOWIN_GUNW` and `SNOWIN_NISAR_DEM` to a
-   matching product and NISAR-modified Copernicus DEM, and install the
-   `nisar`, `geometry`, and `dask` extras.
+   reads the bundled GUNW crop (`include_optional_support=True`), attaches its
+   native ellipsoid incidence (plane closest to `0 m`), composes named support,
+   demonstrates explicit phase referencing, and computes pairwise ΔSWE. For
+   ENU terrain-local incidence (`layover_mask`, `terrain_slope_cos`), set
+   `SNOWIN_GUNW` and `SNOWIN_NISAR_DEM` to a matching product and
+   NISAR-modified Copernicus DEM, and install the `nisar`, `geometry`, and
+   `dask` extras.
 3. [`03_nisar_pytools_search_and_snowin.ipynb`](03_nisar_pytools_search_and_snowin.ipynb)
    shows an optional GUNW search and download through `nisar-pytools`. Both
    remote search and download are off by default in its configuration cell;

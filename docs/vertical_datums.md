@@ -26,25 +26,37 @@ band units, SnowIn relies on the explicitly selected `dem_source` product
 declaration. DEM x/y coordinates must be finite, monotonic, and regularly
 spaced so terrain gradients and raster transforms use the stated grid.
 
-Pass the prepared file or same-grid DataArray through dem. For example:
+Pass the prepared file or same-grid DataArray through `dem` (using the default
+`incidence_source="dem_local"`). For example:
 
-    add_gunw_incidence(
-        pair,
-        gunw_path,
-        dem="/data/nisar_modified_cop30.tif",
-        dem_source="nisar_cop30",
-        require_vertical_datum_match=True,
-    )
+```python
+add_gunw_incidence(
+    pair,
+    gunw_path,
+    dem="/data/nisar_modified_cop30.tif",
+    dem_source="nisar_cop30",
+    require_vertical_datum_match=True,
+    include_terrain_geometry=True,
+)
+```
 
-For orthometric input, provide an appropriate vertical correction through
-`vertical_correction_m`. SnowIn applies h = H + N before LOS interpolation
-and records the correction source in output metadata. Set
+For orthometric input (`dem_source="cop30"` or `"srtm30"`), provide an
+appropriate geoid undulation through `vertical_correction_m` (used consistently
+across `compute_local_incidence()`, `compute_gunw_incidence()`,
+`add_gunw_incidence()`, `interpolate_radar_grid_to_dem()`, and
+`apply_phase_corrections()`). SnowIn applies `h = H + N` before LOS or 3-D
+radar-grid interpolation and records the correction source in output metadata.
+Passing `vertical_correction_m` alongside an ellipsoidal DEM (`nisar_cop30`,
+`tandem30`, or `height_reference="ellipsoidal"`) raises a `ValueError` instead
+of double-applying a geoid correction. GeoTIFFs whose compound vertical CRS
+(e.g., EGM2008, EGM96, NAVD88) contradicts `dem_source` are also rejected. Set
 `require_vertical_datum_match=True` to fail rather than proceed with unmatched
 vertical datums.
 
-The source label records the caller's DEM selection; it does not verify the
-external file's vertical datum. Record where the prepared file came from, its
-coverage, CRS, resolution, no-data handling, and vertical datum.
+When a raster omits compound vertical CRS metadata, `dem_source` records the
+caller's DEM selection and cannot independently verify an unlabeled external
+file's vertical datum. Record where the prepared file came from, its coverage,
+CRS, resolution, no-data handling, and vertical datum.
 
 References:
 

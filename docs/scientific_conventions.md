@@ -16,12 +16,18 @@ documented scalar reduction.
 
 This matches common SAR product storage and gives a consistent numerical
 contract. Conversion rounds numerical representations; it does not create or
-remove physical measurement information. Coordinates and indexing, CRS and
-affine transforms, datetimes, integer labels and masks, boolean support, and
-metadata identifiers retain their appropriate native types. Scalar metadata
-may remain Python scalars. Geospatial libraries may use higher precision
-internally for coordinate transformations, DEM reprojection, and LOS geometry;
-returned floating science rasters follow the Float32 contract.
+remove physical measurement information. Scientific range validators re-check
+domain bounds after casting to `Float32` (catching values that overflow to
+`±Inf`, underflow to `0`, or round up to exclusive upper bounds such as `pi/2`
+or `917 kg m-3` identically across eager and Dask paths), and the Guneriussen
+dry-snow refraction term uses its algebraically equivalent rationalized form to
+prevent catastrophic `Float32` cancellation at low snow density and steep
+incidence. Coordinates and indexing, CRS and affine transforms, datetimes,
+integer labels and masks, boolean support, and metadata identifiers retain their
+appropriate native types. Scalar metadata may remain Python scalars. Geospatial
+libraries may use higher precision internally for coordinate transformations,
+DEM reprojection, and LOS geometry; returned floating science rasters follow
+the Float32 contract.
 
 Users requiring a different numerical-precision policy must implement it
 explicitly outside the current SnowIn contract, rather than relying on
@@ -47,9 +53,11 @@ temporal edge = reference -> secondary
 
 Phase is in radians and dSWE is in metres. The reference and secondary names
 identify the phase roles; a valid pair also has a later secondary acquisition.
-Accumulation checks that edges are chronological and contiguous. It does not
-sort edges, fill missing values, or interpolate between acquisitions. Each
-pairwise dSWE variable must declare
+Accumulation checks that edges are chronological, contiguous, and finite (or
+`NaN`; `±Inf` is rejected). It does not sort edges, fill missing values, or
+interpolate between acquisitions. When `include_initial_epoch=True`, the initial
+epoch is masked to edge-0 support rather than emitting `0.0 m` over unsupported
+pixels. Each pairwise dSWE variable must declare
 `dswe_difference_definition="secondary_minus_reference"` before accumulation.
 Dataset-level metadata or a schema label cannot replace this declaration.
 
@@ -98,9 +106,19 @@ angle units or phase convention from values.
 Phase and incidence use radians. Every incidence array identifies its
 reference as `local` or `ellipsoid`; one is not silently substituted for the
 other. Valid retrieval incidence is finite and in `[0, pi/2)`. Local NISAR
-incidence is calculated from GUNW target-to-sensor LOS vectors and a
-DEM-derived terrain normal. Pixels without valid geometry have missing
-incidence and `geometry_valid=False`.
+incidence (`incidence_source="dem_local"`) transforms projected-grid DEM
+gradients (in metre-based projected CRSs) into the local geographic ENU frame of
+the GUNW target-to-sensor LOS vectors, accounting for map-projection meridian
+convergence and anisotropic scale distortion (including UTM zone edges and Polar
+Stereographic projections). Pixels in active radar layover
+(`(u_E^2 + u_N^2)*n_U - u_U*(u_E*n_E + u_N*n_N) <= 0` for non-nadir LOS),
+shadow, or grazing geometry are masked to `NaN` with `geometry_valid=False`.
+Callers may pass `include_terrain_geometry=True` to `add_gunw_incidence()` to
+also attach `layover_mask` and `terrain_slope_cos` (`cos β = n_U`); note that
+local-incidence retrievals return slope-normal slab ΔSWE (`ΔSWE_⊥`), which
+relates to vertical column ΔSWE via `cos β`. Product ellipsoid incidence
+(`incidence_source="product_ellipsoid"`) defaults to the `heightAboveEllipsoid`
+plane closest to `0 m` when `radar_cube_index` is omitted.
 
 The geometry operation requires a caller-prepared DEM and records source and
 vertical datum assumptions. GUNW radar-grid heights use the WGS84 ellipsoid;
@@ -116,28 +134,36 @@ values and unknown support remain missing; SnowIn does not replace them with
 zero or assume that they are valid. Call `.compute()` when you need a lazy
 result in memory.
 
-Product, geometry, reference, pairwise, temporal-path, evaluation, snow-state,
-and coherence support are separate named variables. A combined mask is made
-only when the caller names the support variables to combine. The NISAR
-incidence operation records DEM reprojection, LOS interpolation, or native
-incidence resampling and returns incidence on the phase grid. Scientific
-functions require matching dimensions and coordinates.
+Product, land, connected-component, geometry, reference, pairwise,
+temporal-path, evaluation, snow-state, and coherence support are separate named
+variables (`SUPPORT_CATEGORIES`). A combined mask is made only when the caller
+names the support variables to combine. The NISAR incidence operation records
+DEM reprojection, LOS interpolation, or native incidence resampling and returns
+incidence on the phase grid. Scientific functions require matching dimensions
+and coordinates.
 
 ## Reference phase and correction layers
 
-Reference estimation requires an explicit manual offset or caller-supplied
-contributors. Observed phase, expected phase, and offset all use the canonical
-convention. For contributor residuals `r_i = observed_i - expected_i`, the
-weighted offset is `sum(w_i*r_i)/sum(w_i)`, and the referenced phase is
-`phase - offset`. Contributor IDs, weights, exclusions, eligibility, and
-status remain in the returned xarray object. SnowIn does not choose stations,
-dates, or expected phase.
+Reference estimation requires an explicit manual offset, caller-supplied
+contributors, a snow-free mask, or a linear spatial/elevation ramp. Observed
+phase, expected phase, and offset all use the canonical convention. For
+contributor residuals `r_i = observed_i - expected_i`, the weighted offset is
+`sum(w_i*r_i)/sum(w_i)`, and the referenced phase is `phase - offset`. Weighted
+ramps (`estimate_reference_ramp()`) are centered on the weighted valid-pixel
+centroid and report weighted RMS residuals. Contributor IDs, weights,
+exclusions, eligibility, connected-component provenance (recorded without
+silently dropping `cc == 0` pixels), and status remain in the returned xarray
+object. Callers can compose `apply_phase_corrections()`, `reference_phase()`,
+and `apply_reference_ramp()` via `phase_variable` and `output_variable`. SnowIn
+does not choose stations, dates, or expected phase.
 
-The GUNW adapter may expose ionospheric and tropospheric phase layers with
-source metadata, but never applies them automatically. Callers who apply
-correction screens (via `apply_phase_corrections()` or custom xarray algebra)
-must declare explicit `'subtract'` or `'add'` operations, radian units, and
-DEM-based alignment for 3-D radar-grid screens.
+The GUNW adapter exposes ionospheric, tropospheric (`hydro_tropo`,
+`wet_tropo`), and solid-Earth tide (`solid_earth_tide`) phase screens with
+canonical `phase_difference_definition` and source metadata, but never applies
+them automatically. Callers who apply correction screens (via
+`apply_phase_corrections()` or custom xarray algebra) must declare explicit
+`'subtract'` or `'add'` operations, radian units, finite values, and DEM-based
+alignment for 3-D radar-grid screens.
 
 See the [phase sign audit](scientific_sources.md#phase-sign-audit) for source
 evidence and the [migration guide](phase_migration.md) for schema 0.1 inputs.

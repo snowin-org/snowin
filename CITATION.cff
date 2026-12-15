@@ -7,17 +7,22 @@ abstract: >-
   corrections and referencing, support masks, and temporal accumulation.
 message: >-
   If you use SnowIn, cite the exact software release (prefer its version-specific
-  DOI when available), or record the full Git commit SHA for unreleased code.
-  Also cite the primary scientific publication relevant to your retrieval method.
+  Zenodo DOI once archived), or record the full Git commit SHA for development
+  revisions. Also cite the primary scientific publication relevant to your
+  retrieval method.
 type: software
 authors:
   - family-names: Tarricone
     given-names: Jack
     orcid: "https://orcid.org/0000-0001-9499-3354"
+  - family-names: Hoppinen
+    given-names: Zachary
+    orcid: "https://orcid.org/0000-0003-0916-7774"
 repository-code: https://github.com/snowin-org/snowin
 url: https://github.com/snowin-org/snowin
 license: Apache-2.0
 version: 0.1.0
+date-released: "2026-12-15"
 keywords:
   - snow
   - SAR

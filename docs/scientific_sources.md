@@ -15,9 +15,12 @@ Guneriussen et al. (2001),
 With `κ = 2π / wavelength_m` and
 `C = cos(θ) - sqrt(ε - sin²(θ))`, the phase-to-depth relation is
 `phase = -2 κ C Δsnow_depth`. The SWE change is then
-`ΔSWE = Δsnow_depth * (ρ_s / ρ_w)`. SnowIn makes these two physical steps
-explicit in the implementation. The sign shown is the one used with the
-SnowIn phase and temporal-edge definitions.
+`ΔSWE = Δsnow_depth * (ρ_s / ρ_w)`. Numerically, SnowIn evaluates the
+algebraically identical rationalized form
+`-C / ρ_g = (Δε / ρ_g) / (cos(θ) + sqrt(cos²(θ) + Δε))` (with `Δε = ε - 1` and
+`ρ_g = ρ_s / 1000`) to avoid `Float32` cancellation at low snow density and
+steep incidence. The sign shown is the one used with the SnowIn phase and
+temporal-edge definitions.
 
 The `permittivity_model="guneriussen2001"` option names this phase-to-depth
 formulation. Its rounded dry-snow density relation is
@@ -107,10 +110,16 @@ the identification `ZeroDopplerStartTime` fields as UTC, although their
 timestamp text may omit an offset; the adapter applies that mission-specific
 rule, while generic SnowIn timestamps still require `Z` or an explicit offset
 ([product format document](https://bhoonidhi.nrsc.gov.in/NISAR/NISAR_Data_Product_Format_Document_V1.2.1_digisigned.pdf)).
-Terrain-local incidence uses DEM elevations,
-`heightAboveEllipsoid`, LOS vectors, and the target grid. Product ellipsoid
-incidence instead reads the GUNW radar-grid `incidenceAngle` field. These are
-distinct geometry calculations; see the
+Terrain-local incidence (`incidence_source="dem_local"`) transforms projected
+DEM gradients into the local geographic ENU frame of the GUNW
+`losUnitVectorX/Y/Z` vectors (accounting for map-projection convergence and
+anisotropic scale), interpolates LOS vectors across `heightAboveEllipsoid`, and
+masks active radar layover, shadow, and grazing pixels. Product ellipsoid
+incidence (`incidence_source="product_ellipsoid"`) instead reads the GUNW
+radar-grid `incidenceAngle` field, defaulting to the `heightAboveEllipsoid`
+plane closest to `0 m`. The GUNW adapter also exposes delivered ionospheric,
+hydrostatic/wet tropospheric, and slant-range solid-Earth tide
+(`slantRangeSolidEarthTidesPhase`) screens without applying them. See the
 [NISAR DEM and vertical-datum guidance](vertical_datums.md).
 
 ## Scope

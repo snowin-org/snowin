@@ -2,10 +2,11 @@
 
 Canonical phase is `phi_reference - phi_secondary` in radians. dSWE is
 `SWE_secondary - SWE_reference` in metres, with the secondary acquisition later
-than reference. Schema 0.2 is a breaking scientific contract change within the
-unreleased 0.1.0 API; public function names are retained. Pin the reviewed commit,
-not just the package version. The old reader negated delivered NISAR phase; the
-new reader preserves it. All retrieval equations keep their coefficients.
+than reference. Schema `0.2` was a breaking scientific contract change
+introduced during pre-release development prior to `v0.1.0`; public function
+names were retained. The legacy schema `0.1` reader negated delivered NISAR
+phase; the schema `0.2` / `v0.1.0` reader preserves it. All retrieval equations
+keep their coefficients.
 
 ## Fresh ingestion and removal of compensation
 
@@ -20,13 +21,16 @@ with open_gunw("product.h5", chunks="auto") as pair:
                        dem_source="nisar_cop30")
     # Example only: caller establishes an offset in the canonical convention.
     referenced = reference_phase(pair, method="manual_offset", offset_rad=0.1)
-    dswe = compute_leinss_dswe(referenced.phase_referenced,
-                              pair.incidence_angle,
-                              wavelength_m=pair.attrs["wavelength_m"])
-    # Positive referenced snow-related phase now gives positive dSWE.
-    # OLD compensated workflow: dswe = -compute_leinss_dswe(...)
-    # NEW workflow: use dswe directly; remove that compensating negation.
-    dswe = dswe.compute()  # finish file-backed work before closing the pair
+    try:
+        dswe = compute_leinss_dswe(referenced.phase_referenced,
+                                  pair.incidence_angle,
+                                  wavelength_m=pair.attrs["wavelength_m"])
+        # Positive referenced snow-related phase now gives positive dSWE.
+        # OLD compensated workflow: dswe = -compute_leinss_dswe(...)
+        # NEW workflow: use dswe directly; remove that compensating negation.
+        dswe = dswe.compute()  # finish file-backed work before closing handles
+    finally:
+        referenced.close()
 ```
 
 A scalar demonstration independent of the measured phase is the README quick

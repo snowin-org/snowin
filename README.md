@@ -20,10 +20,10 @@
   <a href="https://github.com/snowin-org/snowin/issues"><strong>Issues</strong></a>
 </p>
 
-SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, terrain-local incidence geometry, auditable atmospheric/ionospheric phase corrections, phase referencing, support masks, and multi-pair temporal accumulation.
+SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, ENU terrain-local incidence geometry with active radar layover masking, auditable tropospheric/ionospheric/solid-Earth-tide phase corrections, phase referencing and weighted ramps with connected-component provenance, named support masks, and strict chronological multi-pair temporal accumulation.
 
 > [!NOTE]
-> SnowIn (`0.1.0`) is in active early development and is not yet published to PyPI or conda-forge. Pin a specific Git commit for reproducible analyses and check [`CHANGELOG.md`](CHANGELOG.md) for updates.
+> SnowIn `v0.1.0` is prepared for its initial archival release (GitHub/Zenodo and PyPI, with conda-forge packaging to follow). Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ---
 
@@ -35,17 +35,17 @@ Repeat-pass InSAR snow studies often re-implement phase-to-ΔSWE equations, phas
 
 SnowIn requires **Python 3.12+**. We recommend installing into a dedicated `conda` or `venv` environment.
 
-Install directly from GitHub:
+Install from GitHub (or from PyPI once `v0.1.0` is published):
 
 ```bash
 # Core package (NumPy + xarray)
-python -m pip install "snowin @ git+https://github.com/snowin-org/snowin.git"
+python -m pip install "snowin @ git+https://github.com/snowin-org/snowin.git@v0.1.0"
 
 # Full NISAR GUNW, terrain geometry, and Dask support
-python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git"
+python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git@v0.1.0"
 ```
 
-For reproducible research, replace `<commit-sha>` with the full Git commit SHA used in your analysis:
+For unreleased development snapshots, replace `<commit-sha>` with the full Git commit SHA used in your analysis:
 
 ```bash
 python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git@<commit-sha>"
@@ -115,37 +115,56 @@ print(f"Pairwise ΔSWE: {dswe.item():.3f} m")
 ```python
 from snowin import (
     apply_phase_corrections,
+    build_support_dataset,
+    compose_support_mask,
     compute_leinss_dswe,
     reference_phase,
 )
 from snowin.io import add_gunw_incidence, open_gunw
 
-# 1. Open NISAR L2 GUNW with standardized phase, coherence, screens, and metadata
-with open_gunw("product.h5", chunks=None) as pair:
-    # 2. Compute terrain-local incidence on the GUNW grid from the NISAR DEM
+# 1. Open NISAR L2 GUNW with standardized phase, coherence, screens, and optional support
+with open_gunw("product.h5", chunks=None, include_optional_support=True) as pair:
+    # 2. Compute ENU terrain-local incidence (with active layover masked) from the NISAR DEM
     add_gunw_incidence(
         pair,
         "product.h5",
         dem="prepared_nisar_dem.tif",
         dem_source="nisar_cop30",
+        require_vertical_datum_match=True,
+        include_terrain_geometry=True,
     )
 
-    # 3. Optional: explicitly evaluate or apply 3-D tropospheric / 2-D ionospheric screens
+    # 3. Optional: explicitly apply 3-D tropospheric / solid-Earth-tide or 2-D ionospheric screens
     # corrected = apply_phase_corrections(
     #     pair,
-    #     layers=("hydro_tropo", "wet_tropo"),
-    #     operations={"hydro_tropo": "subtract", "wet_tropo": "subtract"},
+    #     layers=("hydro_tropo", "wet_tropo", "solid_earth_tide"),
+    #     operations={
+    #         "hydro_tropo": "subtract",
+    #         "wet_tropo": "subtract",
+    #         "solid_earth_tide": "subtract",
+    #     },
     #     dem="prepared_nisar_dem.tif",
     #     dem_source="nisar_cop30",
+    #     require_vertical_datum_match=True,
     # )
 
-    # 4. Calibrate the phase datum (manual offset, SNOTEL/station window, or snow-free mask)
+    # 4. Compose named support layers explicitly (no hidden quality masking)
+    support = build_support_dataset(
+        geometry_valid=pair.geometry_valid,
+        land_valid=pair.land_valid,
+    )
+    pairwise_supported = compose_support_mask(
+        support, ["geometry_valid", "land_valid"], name="pairwise_supported"
+    )
+
+    # 5. Calibrate the phase datum (station contributors, snow-free mask, ramp, or manual offset)
+    # Pass phase_variable="phase_corrected" if referencing output from apply_phase_corrections().
     referenced = reference_phase(pair, method="manual_offset", offset_rad=0.0)
 
-    # 5. Invert referenced dry-snow phase to pairwise ΔSWE (m)
+    # 6. Invert supported, referenced dry-snow phase to pairwise ΔSWE (m)
     delta_swe = compute_leinss_dswe(
-        referenced.phase_referenced,
-        referenced.incidence_angle,
+        referenced.phase_referenced.where(pairwise_supported),
+        referenced.incidence_angle.where(pairwise_supported),
         wavelength_m=referenced.attrs["wavelength_m"],
     )
 ```
@@ -156,12 +175,12 @@ For multi-pair time series, pass a contiguous chronological sequence of pairwise
 
 | Module | Key functions | Purpose |
 | --- | --- | --- |
-| `snowin.io` | `open_gunw`, `add_gunw_incidence`, `compute_gunw_incidence`, `interpolate_radar_grid_to_dem`, `decode_gunw_wrs_mask` | NISAR GUNW ingestion, radar/DEM geometry, WRS subswath validity |
-| `snowin.corrections` | `apply_phase_corrections` | Explicit, auditable tropospheric (DEM-interpolated) and ionospheric phase-screen operations |
-| `snowin.reference` | `reference_phase`, `extract_station_contributors`, `reference_to_snow_free_mask`, `estimate_reference_offset`, `estimate_reference_ramp` | Phase-datum calibration via stations, snow-free masks, ramps, or manual offsets |
+| `snowin.io` | `open_gunw`, `add_gunw_incidence`, `compute_gunw_incidence`, `compute_local_incidence`, `interpolate_radar_grid_to_dem`, `decode_gunw_wrs_mask` | NISAR GUNW ingestion (with `solid_earth_tide` and opt-in `land_valid` / `connected_component_valid`), ENU terrain-local incidence & active layover masking, WRS subswath validity |
+| `snowin.corrections` | `apply_phase_corrections` | Explicit, auditable tropospheric (DEM-interpolated), solid-Earth-tide, and ionospheric phase-screen operations |
+| `snowin.reference` | `reference_phase`, `extract_station_contributors`, `reference_to_snow_free_mask`, `estimate_reference_offset`, `apply_reference_offset`, `estimate_reference_ramp`, `apply_reference_ramp` | Composable phase-datum calibration via stations, snow-free masks, centroid-centered weighted ramps, or manual offsets with connected-component provenance |
 | `snowin.snow` | `compute_*_dswe`, `compute_*_phase` | Inverse (phase → ΔSWE) and forward (ΔSWE → phase) dry-snow models |
 | `snowin.quality` | `build_support_dataset`, `compose_support_mask`, `summarize_support` | Named support/validity layers without hidden masking |
-| `snowin.temporal` | `accumulate_dswe` | Strict chronological ΔSWE accumulation across contiguous InSAR pairs |
+| `snowin.temporal` | `accumulate_dswe` | Strict chronological ΔSWE accumulation across contiguous InSAR pairs with path-support propagation |
 
 ### Dry-snow retrieval methods
 
@@ -191,8 +210,8 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
 ## Notebooks & documentation
 
 - **Worked notebooks** (install Jupyter extras with `python -m pip install -e ".[all]" --group notebooks`):
-  1. [`01_core_snowin_workflow.ipynb`](notebooks/01_core_snowin_workflow.ipynb) — synthetic xarray workflow covering the core API.
-  2. [`02_real_nisar_gunw_workflow.ipynb`](notebooks/02_real_nisar_gunw_workflow.ipynb) — NISAR GUNW ingestion, geometry, and ΔSWE retrieval (runs on the bundled ASF crop by default).
+  1. [`01_core_snowin_workflow.ipynb`](notebooks/01_core_snowin_workflow.ipynb) — synthetic xarray workflow covering phase referencing, named support composition, pairwise ΔSWE, and chronological accumulation.
+  2. [`02_real_nisar_gunw_workflow.ipynb`](notebooks/02_real_nisar_gunw_workflow.ipynb) — NISAR GUNW ingestion with optional support layers, ellipsoid or ENU terrain-local incidence (`layover_mask`, `terrain_slope_cos`), phase referencing, and pairwise ΔSWE (runs on the bundled ASF crop by default).
   3. [`03_nisar_pytools_search_and_snowin.ipynb`](notebooks/03_nisar_pytools_search_and_snowin.ipynb) — optional GUNW search/download via `nisar-pytools` into SnowIn.
 - **Technical reference:**
   [Scientific conventions](docs/scientific_conventions.md) ·
@@ -210,13 +229,14 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
 
 ## Citation
 
-Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) for software citation metadata. For unreleased code, record the full Git commit SHA and its permalink (`https://github.com/snowin-org/snowin/commit/<commit-sha>`). The citation below identifies the project, not a specific revision. Once formal releases are archived, cite the version-specific DOI for the release used. Also cite the primary publication for your chosen retrieval equation.
+Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) for software citation metadata. For formal releases, cite the exact version and its Zenodo DOI once archived; for development snapshots, record the full Git commit SHA (`https://github.com/snowin-org/snowin/commit/<commit-sha>`). Also cite the primary publication for your chosen retrieval equation.
 
 ```bibtex
-@software{tarricone_snowin,
-  author  = {Tarricone, Jack},
+@software{tarricone_hoppinen_snowin,
+  author  = {Tarricone, Jack and Hoppinen, Zachary},
   title   = {SnowIn: InSAR-based snow water equivalent change retrievals with xarray},
   version = {0.1.0},
+  year    = {2026},
   url     = {https://github.com/snowin-org/snowin},
   license = {Apache-2.0}
 }
