@@ -218,7 +218,7 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
   [Scientific conventions](docs/scientific_conventions.md) ·
   [Data model](docs/data_model.md) ·
   [Scientific sources & equations](docs/scientific_sources.md) ·
-  [InSAR SWE literature (1999–2026)](docs/insar_swe_literature.md) ·
+  [InSAR SWE literature (1999–2027)](docs/insar_swe_literature.md) ·
   [DEM vertical datums](docs/vertical_datums.md) ·
   [Phase contract migration (schema 0.2)](docs/phase_migration.md)
 
