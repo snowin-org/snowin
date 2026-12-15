@@ -1,6 +1,6 @@
 # InSAR & Phase-Based Seasonal Snow (SWE) Literature
 
-A curated bibliography of **108** interferometric and phase-based seasonal snow (SWE and snow-depth) studies spanning **1999–2026** (59 journal articles, 43 conference papers, 5 preprints, and 1 book chapter), grouped in reverse chronological order.
+A curated bibliography of **109** interferometric and phase-based seasonal snow (SWE and snow-depth) studies spanning **1999–2027** (60 journal articles, 43 conference papers, 5 preprints, and 1 book chapter), grouped in reverse chronological order.
 
 This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Interferometric Synthetic Aperture Radar (InSAR) for Monitoring Seasonal Snow*, *Water Resources Research*, 62(9), e2025WR042866 ([`10.1029/2025WR042866`](https://doi.org/10.1029/2025WR042866)) and its Zenodo reproducibility archive ([`10.5281/zenodo.21776012`](https://doi.org/10.5281/zenodo.21776012)), updated through **December 2026** with newly published studies and preprints upgraded to peer-reviewed journal articles.
 
@@ -8,9 +8,13 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 - **Export to PDF:** Open this page on GitHub and use your browser's **Print → Save as PDF** (or convert locally with `pandoc docs/insar_swe_literature.md -o insar_swe_literature.pdf`).
 - **Updates & additions:** Missing a study or noticed a preprint that has been published? Open an [issue](https://github.com/snowin-org/snowin/issues) or pull request updating both `docs/insar_swe_literature.md` and `docs/insar_swe_literature.csv`.
 
-**Jump to year:** [2026](#2026) · [2025](#2025) · [2024](#2024) · [2023](#2023) · [2022](#2022) · [2021](#2021) · [2020](#2020) · [2019](#2019) · [2018](#2018) · [2017](#2017) · [2016](#2016) · [2015](#2015) · [2014](#2014) · [2011](#2011) · [2010](#2010) · [2004](#2004) · [2003](#2003) · [2002](#2002) · [2001](#2001) · [2000](#2000) · [1999](#1999)
+**Jump to year:** [2027](#2027) · [2026](#2026) · [2025](#2025) · [2024](#2024) · [2023](#2023) · [2022](#2022) · [2021](#2021) · [2020](#2020) · [2019](#2019) · [2018](#2018) · [2017](#2017) · [2016](#2016) · [2015](#2015) · [2014](#2014) · [2011](#2011) · [2010](#2010) · [2004](#2004) · [2003](#2003) · [2002](#2002) · [2001](#2001) · [2000](#2000) · [1999](#1999)
 
 ---
+
+## 2027
+
+- Vuyovich, C., Hall, D., Cho, E., Fair, Z., DiGirolamo, N., Wrzesien, M., Tarricone, J., Pflug, J., Grogan, P. T., Breen, C., & Kumar, S. (2027). Toward a global snow water equivalent observing strategy. *Remote Sensing of Environment*, *349*, 115791. [https://doi.org/10.1016/j.rse.2026.115791](https://doi.org/10.1016/j.rse.2026.115791)
 
 ## 2026
 
@@ -78,7 +82,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Belinska, K., Fischer, G., & Hajnsek, I. (2024). Combining Differential SAR Interferometry and Copolar Phase Differences for Snow Water Equivalent Estimation. *IEEE Geoscience and Remote Sensing Letters*, *21*, 1–5. [https://doi.org/10.1109/LGRS.2024.3461229](https://doi.org/10.1109/LGRS.2024.3461229)
 
-- Belinska, K., Fischer, G., Papathanassiou, K., & Hajnsek, I. (2024). Model-based Analysis of Temporal PolInSAR Coherence Regions for Snow Water Equivalent Estimation. In *EUSAR 2024; 15th European Conference on Synthetic Aperture Radar* (pp. 114–119). [https://ieeexplore.ieee.org/abstract/document/10659680](https://ieeexplore.ieee.org/abstract/document/10659680)
+- Belinska, K., Fischer, G., Papathanassiou, K., & Hajnsek, I. (2024). Model-based Analysis of Temporal PolInSAR Coherence Regions for Snow Water Equivalent Estimation. In *EUSAR 2024; 15th European Conference on Synthetic Aperture Radar* (pp. 72–77). [https://ieeexplore.ieee.org/abstract/document/10659680](https://ieeexplore.ieee.org/abstract/document/10659680)
 
 - Belinska, K., Fischer, G., Parrella, G., & Hajnsek, I. (2024). The Potential of Multifrequency Spaceborne DInSAR Measurements for the Retrieval of Snow Water Equivalent. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, *17*, 2950–2962. [https://doi.org/10.1109/JSTARS.2023.3345139](https://doi.org/10.1109/JSTARS.2023.3345139)
 
