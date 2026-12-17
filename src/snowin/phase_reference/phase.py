@@ -199,6 +199,12 @@ def estimate_reference_offset(
         exclusion_reason,
         connected_component=connected_component,
     )
+    # Capture coord attrs before xr.where (xarray 2024.1 clears shared IndexVariable attrs).
+    coord_attrs = (
+        dict(observed.coords[REFERENCE_CONTRIBUTOR_DIM].attrs)
+        if REFERENCE_CONTRIBUTOR_DIM in observed.coords
+        else {}
+    )
 
     # First failing check names the exclusion; a caller exclusion takes precedence
     input_reasons = xr.full_like(observed, "eligible", dtype="U8")
@@ -272,10 +278,8 @@ def estimate_reference_offset(
         },
         extra_attrs=component_attrs,
     )
-    if REFERENCE_CONTRIBUTOR_DIM in observed.coords:
-        result[REFERENCE_CONTRIBUTOR_DIM].attrs = dict(
-            observed.coords[REFERENCE_CONTRIBUTOR_DIM].attrs
-        )
+    if coord_attrs:
+        result[REFERENCE_CONTRIBUTOR_DIM].attrs = coord_attrs
     for name in (
         "reference_observed_phase",
         "reference_expected_phase",
