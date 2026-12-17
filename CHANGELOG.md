@@ -55,8 +55,9 @@ schema version `0.2` and canonical `Float32` science arrays.
 
 - Expose `radarGrid/slantRangeSolidEarthTidesPhase` as `solid_earth_tide` in
   `open_gunw`, stamp canonical `phase_difference_definition` on delivered NISAR
-  phase screens (`ionosphere`, `hydro_tropo`, `wet_tropo`, `solid_earth_tide`),
-  verify screen `phase_difference_definition` and reject `±Inf` in
+  phase screens (`ionosphere`, `hydro_tropo`, `wet_tropo`), leave
+  `solid_earth_tide` unstamped because NISAR delivers it with the opposite sign
+  (use `"add"` to remove the tide), verify screen `phase_difference_definition` and reject `±Inf` in
   `apply_phase_corrections`, validate `radarGrid` CRS in `open_gunw`, and
   consolidate `open_gunw` HDF5 metadata reads into a single file open.
 - Decode `connectedComponents` `_FillValue` (e.g., `65535`) to `int32` with

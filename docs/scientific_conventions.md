@@ -159,8 +159,9 @@ does not choose stations, dates, or expected phase.
 
 The GUNW adapter exposes ionospheric, tropospheric (`hydro_tropo`,
 `wet_tropo`), and solid-Earth tide (`solid_earth_tide`) phase screens with
-canonical `phase_difference_definition` and source metadata, but never applies
-them automatically. Callers who apply correction screens (via
+source metadata, but never applies them automatically. All except the tide
+screen carry canonical `phase_difference_definition`; the tide screen is
+delivered with the opposite sign, so removing the tide requires `'add'`. Callers who apply correction screens (via
 `apply_phase_corrections()` or custom xarray algebra) must declare explicit
 `'subtract'` or `'add'` operations, radian units, finite values, and DEM-based
 alignment for 3-D radar-grid screens.
