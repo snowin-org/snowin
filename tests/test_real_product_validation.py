@@ -11,6 +11,9 @@ import pytest
 
 from snowin.io import add_gunw_incidence, open_gunw
 
+# nisar_pytools warns when a full-size GUNW is read eagerly, as these checks do
+pytestmark = pytest.mark.filterwarnings("ignore:Loading .* eagerly:UserWarning")
+
 
 @pytest.mark.integration
 def test_real_gunw_phase_lineage_is_explicit():
@@ -56,7 +59,10 @@ def test_real_gunw_geometry_requires_declared_datum_inputs():
     if not gunw or not dem:
         pytest.skip("set SNOWIN_REAL_GUNW and SNOWIN_REAL_COP30_DEM")
 
-    with pytest.raises(ValueError, match="vertical_correction_m"):
+    with (
+        pytest.warns(UserWarning, match='dem_source="nisar_cop30"'),
+        pytest.raises(ValueError, match="vertical_correction_m"),
+    ):
         result = open_gunw(gunw, chunks=None, progress=False)
         try:
             add_gunw_incidence(

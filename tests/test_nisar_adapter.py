@@ -947,9 +947,10 @@ def test_open_gunw_solid_earth_tide_conncomp_fill_optional_support_and_single_op
         assert open_calls == 1
         assert "solid_earth_tide" in pair_default
         assert pair_default["solid_earth_tide"].dtype == np.float32
-        assert pair_default["solid_earth_tide"].attrs[
-            "phase_difference_definition"
-        ] == ("reference_minus_secondary")
+        # The delivered tide screen has the opposite sign, so it is not stamped
+        assert (
+            "phase_difference_definition" not in pair_default["solid_earth_tide"].attrs
+        )
         assert pair_default["ionosphere"].attrs["phase_difference_definition"] == (
             "reference_minus_secondary"
         )
@@ -973,12 +974,12 @@ def test_open_gunw_solid_earth_tide_conncomp_fill_optional_support_and_single_op
         corr = apply_phase_corrections(
             pair_default,
             layers=("solid_earth_tide",),
-            operations={"solid_earth_tide": "subtract"},
+            operations={"solid_earth_tide": "add"},
             dem=_synthetic_dem(),
         )
         np.testing.assert_allclose(
             corr["phase_corrected"].values,
-            np.array([[0.85, 1.85], [2.85, 3.85]], dtype=np.float32),
+            np.array([[1.15, 2.15], [3.15, 4.15]], dtype=np.float32),
             atol=1e-6,
         )
         corr.close()

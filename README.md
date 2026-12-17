@@ -142,7 +142,7 @@ with open_gunw("product.h5", chunks=None, include_optional_support=True) as pair
     #     operations={
     #         "hydro_tropo": "subtract",
     #         "wet_tropo": "subtract",
-    #         "solid_earth_tide": "subtract",
+    #         "solid_earth_tide": "add",  # delivered with the opposite sign
     #     },
     #     dem="prepared_nisar_dem.tif",
     #     dem_source="nisar_cop30",

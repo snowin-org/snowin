@@ -625,9 +625,12 @@ def open_gunw(
                         "source_grid": "NISAR GUNW radarGrid",
                         "grid_mapping": "spatial_ref",
                         "correction_status": "available_not_applied",
-                        "phase_difference_definition": PHASE_DEFINITION,
                     }
                 )
+                # ISCE3 writes the tide screen as -4*pi/lambda times motion toward
+                # the sensor, the negative of its reference-minus-secondary phase.
+                if snowin_name != "solid_earth_tide":
+                    layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
                 additional[snowin_name] = xr.DataArray(
                     variable.data,
                     dims=dimensions,

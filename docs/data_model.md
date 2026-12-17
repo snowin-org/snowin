@@ -138,7 +138,9 @@ approximate mission fallback.
 
 The NISAR GUNW adapter retains correction screens on their source grids and
 stamps canonical `phase_difference_definition="reference_minus_secondary"` on
-delivered NISAR screens. The ionosphere fields share the unwrapped-phase `y`/`x`
+the ionospheric and tropospheric screens. The solid-Earth tide screen is left
+unstamped because NISAR delivers it with the opposite sign (see the
+[phase sign audit](scientific_sources.md#phase-sign-audit)). The ionosphere fields share the unwrapped-phase `y`/`x`
 grid. Hydrostatic tropospheric (`hydro_tropo`), wet tropospheric (`wet_tropo`),
 and solid-Earth tide (`solid_earth_tide`) screens use separate
 `radar_height`/`radar_y`/`radar_x` dimensions because their native radar grid
@@ -159,7 +161,7 @@ The following variables are optional and retain distinct scientific roles:
 | `ionosphere_unc` | `("y", "x")`, radians | Uncertainty reported for the ionospheric phase screen. |
 | `hydro_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Hydrostatic tropospheric phase screen on the native radar grid. |
 | `wet_tropo` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Wet tropospheric phase screen on the native radar grid. |
-| `solid_earth_tide` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Slant-range solid-Earth tide phase screen (`slantRangeSolidEarthTidesPhase`) on the native radar grid. |
+| `solid_earth_tide` | `("radar_y", "radar_x")` or `("radar_height", "radar_y", "radar_x")`, radians | Slant-range solid-Earth tide phase screen (`slantRangeSolidEarthTidesPhase`) on the native radar grid, with its delivered sign; use `'add'` to remove the tide. |
 | `phase_corrected` | `("y", "x")`, radians | Phase in the SnowIn convention after explicit `apply_phase_corrections()` operations; raw `phase` remains untouched. |
 | `water_mask` | boolean | GUNW WRS water flag (`True` where the decoded WRS water digit is non-zero; not a positive validity support layer). |
 | `product_valid` | boolean | Whether product support/validity is known for the sample. Absence means unknown, not valid. |

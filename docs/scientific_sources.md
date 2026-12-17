@@ -171,5 +171,18 @@ phase can also contain atmosphere, deformation, unwrapping errors, reference
 offsets, and other contributions. Identity ingestion is not an assertion that
 all positive measured phase is accumulation. Correction values, units, native
 grids, and provenance remain delivered; application requires an explicit sign
-and alignment decision. No unresolved algebraic sign discrepancy was found;
-real-product SWE accuracy remains a separate validation task.
+and alignment decision. Real-product SWE accuracy remains a separate validation
+task.
+
+The correction screens do not all share one sign. ISCE3 computes the
+[tropospheric screens](https://github.com/isce-framework/isce3/blob/develop/python/packages/nisar/workflows/troposphere.py)
+as `-4*pi/wavelength * (delay_reference - delay_secondary)`. Delay lengthens
+the range, so this is the reference-minus-secondary contribution and
+`'subtract'` removes it. ISCE3 computes the
+[solid-Earth tide screen](https://github.com/isce-framework/isce3/blob/develop/python/packages/nisar/workflows/solid_earth_tides.py)
+with the same factor applied to `(tide_reference - tide_secondary)` projected on
+the target-to-sensor LOS. Motion toward the sensor shortens the range, so the
+delivered screen is the negative of the tide's reference-minus-secondary
+contribution and `'add'` removes it. An independent PySolid calculation at 40
+points in each of three `P05023` GUNWs matched the negated screen within
+0.001 rad.
