@@ -7,9 +7,8 @@ abstract: >-
   corrections and referencing, support masks, and temporal accumulation.
 message: >-
   If you use SnowIn, cite the exact software release (prefer its version-specific
-  Zenodo DOI once archived), or record the full Git commit SHA for development
-  revisions. Also cite the primary scientific publication relevant to your
-  retrieval method.
+  Zenodo DOI), or record the full Git commit SHA for development revisions. Also
+  cite the primary scientific publication relevant to your retrieval method.
 type: software
 authors:
   - family-names: Tarricone
@@ -22,6 +21,7 @@ repository-code: https://github.com/snowin-org/snowin
 url: https://github.com/snowin-org/snowin
 license: Apache-2.0
 version: 0.1.0
+doi: "10.5281/zenodo.25317198"
 date-released: "2026-12-17"
 keywords:
   - snow

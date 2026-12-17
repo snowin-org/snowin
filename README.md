@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/snowin-org/snowin/actions/workflows/ci.yml"><img src="https://github.com/snowin-org/snowin/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://doi.org/10.5281/zenodo.25317198"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25317198.svg" alt="DOI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
@@ -24,7 +25,7 @@
 SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, ENU terrain-local incidence geometry with active radar layover masking, auditable tropospheric/ionospheric/solid-Earth-tide phase corrections, phase referencing and weighted ramps with connected-component provenance, named support masks, and strict chronological multi-pair temporal accumulation.
 
 > [!NOTE]
-> SnowIn `v0.1.0` is the initial archival release (GitHub Release / Zenodo, with PyPI and conda-forge packaging to follow). Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+> SnowIn `v0.1.0` is archived on Zenodo ([`10.5281/zenodo.25317198`](https://doi.org/10.5281/zenodo.25317198)), with PyPI and conda-forge packaging to follow. Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ---
 
@@ -227,7 +228,7 @@ SnowIn intentionally separates **scientific retrieval** from **data discovery an
 
 ## Citation
 
-Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) for software citation metadata. For formal releases, cite the exact version and its Zenodo DOI once archived; for development snapshots, record the full Git commit SHA (`https://github.com/snowin-org/snowin/commit/<commit-sha>`). Also cite the primary publication for your chosen retrieval equation.
+Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) for software citation metadata. For formal releases, cite the exact version and its Zenodo DOI ([`10.5281/zenodo.25317198`](https://doi.org/10.5281/zenodo.25317198) for `v0.1.0`); for development snapshots, record the full Git commit SHA (`https://github.com/snowin-org/snowin/commit/<commit-sha>`). Also cite the primary publication for your chosen retrieval equation.
 
 ```bibtex
 @software{tarricone_hoppinen_snowin,
@@ -235,6 +236,7 @@ Use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITA
   title   = {SnowIn: InSAR-based snow water equivalent change retrievals with xarray},
   version = {0.1.0},
   year    = {2026},
+  doi     = {10.5281/zenodo.25317198},
   url     = {https://github.com/snowin-org/snowin},
   license = {Apache-2.0}
 }
