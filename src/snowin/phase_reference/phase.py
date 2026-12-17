@@ -272,6 +272,10 @@ def estimate_reference_offset(
         },
         extra_attrs=component_attrs,
     )
+    if REFERENCE_CONTRIBUTOR_DIM in observed.coords:
+        result.coords[REFERENCE_CONTRIBUTOR_DIM].attrs = dict(
+            observed.coords[REFERENCE_CONTRIBUTOR_DIM].attrs
+        )
     for name in (
         "reference_observed_phase",
         "reference_expected_phase",
