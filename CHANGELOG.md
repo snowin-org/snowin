@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-15)
+## 0.1.0 (2026-12-17)
 
 Initial tagged release of SnowIn: xarray-native phase-to-dSWE retrieval and
 forward dry-snow phase models, explicit atmospheric/ionospheric/solid-Earth-tide

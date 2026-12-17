@@ -24,7 +24,7 @@
 SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, ENU terrain-local incidence geometry with active radar layover masking, auditable tropospheric/ionospheric/solid-Earth-tide phase corrections, phase referencing and weighted ramps with connected-component provenance, named support masks, and strict chronological multi-pair temporal accumulation.
 
 > [!NOTE]
-> SnowIn `v0.1.0` is prepared for its initial archival release (GitHub/Zenodo and PyPI, with conda-forge packaging to follow). Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+> SnowIn `v0.1.0` is the initial archival release (GitHub Release / Zenodo, with PyPI and conda-forge packaging to follow). Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ---
 

@@ -253,14 +253,18 @@ def contributor_inputs(
     expected = as_science_float(expected)
     weight = as_science_float(weight)
 
-    # Contributor labels: the observed vector's own, or 0..n-1
+    # Contributor labels: preserve observed coordinate attrs across xarray versions
     n = observed.sizes[REFERENCE_CONTRIBUTOR_DIM]
-    label_values = (
-        observed.coords[REFERENCE_CONTRIBUTOR_DIM].values
-        if REFERENCE_CONTRIBUTOR_DIM in observed.coords
-        else np.arange(n)
-    )
-    label = {REFERENCE_CONTRIBUTOR_DIM: label_values}
+    if REFERENCE_CONTRIBUTOR_DIM in observed.coords:
+        obs_coord = observed.coords[REFERENCE_CONTRIBUTOR_DIM]
+        label_coord: xr.Variable | np.ndarray = xr.Variable(
+            (REFERENCE_CONTRIBUTOR_DIM,),
+            obs_coord.values,
+            attrs=dict(obs_coord.attrs),
+        )
+    else:
+        label_coord = np.arange(n)
+    label = {REFERENCE_CONTRIBUTOR_DIM: label_coord}
     if contributor_id is None:
         identifiers = xr.DataArray(
             [str(index) for index in range(n)],
