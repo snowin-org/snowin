@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/snowin-org/snowin/actions/workflows/ci.yml"><img src="https://github.com/snowin-org/snowin/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/snowin/"><img src="https://img.shields.io/pypi/v/snowin.svg" alt="PyPI"></a>
   <a href="https://doi.org/10.5281/zenodo.25317198"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25317198.svg" alt="DOI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache-2.0"></a>
@@ -25,7 +26,7 @@
 SnowIn is an open-source Python package for estimating pairwise and cumulative dry-snow water equivalent changes (**ΔSWE**) from repeat-pass InSAR phase. Built natively on [xarray](https://xarray.dev/) `DataArray` and `Dataset` objects, it implements published forward and inverse dry-snow phase models—[Leinss et al. (2015)](https://doi.org/10.1109/JSTARS.2015.2432031), [Guneriussen et al. (2001)](https://doi.org/10.1109/36.957273), [Oveisgharan et al. (2024)](https://doi.org/10.5194/tc-18-559-2024), and [Oveisgharan et al. (2026)](https://tc.copernicus.org/articles/20/4537/2026/)—together with NISAR [GUNW](https://nisar-docs.asf.alaska.edu/gunw/) ingestion, ENU terrain-local incidence geometry with active radar layover masking, auditable tropospheric/ionospheric/solid-Earth-tide phase corrections, phase referencing and weighted ramps with connected-component provenance, named support masks, and strict chronological multi-pair temporal accumulation.
 
 > [!NOTE]
-> SnowIn `v0.1.0` is archived on Zenodo ([`10.5281/zenodo.25317198`](https://doi.org/10.5281/zenodo.25317198)), with PyPI and conda-forge packaging to follow. Pin an explicit release tag (`v0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+> SnowIn `v0.1.0` is available on [PyPI](https://pypi.org/project/snowin/) and archived on Zenodo ([`10.5281/zenodo.25317198`](https://doi.org/10.5281/zenodo.25317198)), with conda-forge packaging in progress. Pin an explicit version (`snowin==0.1.0`) or full Git commit SHA for reproducible analyses and see [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ---
 
@@ -37,14 +38,14 @@ Repeat-pass InSAR snow studies often re-implement phase-to-ΔSWE equations, phas
 
 SnowIn requires **Python 3.12+**. We recommend installing into a dedicated `conda` or `venv` environment.
 
-Install from GitHub (or from PyPI once `v0.1.0` is published):
+Install from PyPI:
 
 ```bash
 # Core package (NumPy + xarray)
-python -m pip install "snowin @ git+https://github.com/snowin-org/snowin.git@v0.1.0"
+python -m pip install snowin
 
 # Full NISAR GUNW, terrain geometry, and Dask support
-python -m pip install "snowin[all] @ git+https://github.com/snowin-org/snowin.git@v0.1.0"
+python -m pip install "snowin[all]"
 ```
 
 For unreleased development snapshots, replace `<commit-sha>` with the full Git commit SHA used in your analysis:
