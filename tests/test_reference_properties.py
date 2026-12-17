@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 from hypothesis import given, settings
 
-from snowin.reference import estimate_reference_offset
+from snowin.phase_reference import estimate_reference_offset
 
 
 @settings(max_examples=60, derandomize=True, deadline=None)

@@ -9,13 +9,18 @@ from datetime import datetime
 import numpy as np
 import xarray as xr
 
-from ._phase_contract import DSWE_DEFINITION
+from ._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION
 from ._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from ._timestamps import parse_utc_timestamp
-from ._validation import validate_matching_spatial_ref, validate_value_range
+from ._validation import (
+    METRE_UNITS,
+    extract_spatial_ref,
+    validate_aligned_dataarrays,
+    validate_matching_spatial_ref,
+    validate_value_range,
+)
 
 _TEMPORAL_EDGE = "reference_to_secondary"
-_SUPPORTED_DSWE_UNITS = {"m", "meter", "meters", "metre", "metres"}
 _SINGLE_EDGE_ATTRS = frozenset(
     {
         "reference_time",
@@ -49,28 +54,19 @@ def _validate_alignment(
     *,
     label: str,
 ) -> None:
-    if candidate.dims != reference.dims or candidate.sizes != reference.sizes:
-        raise ValueError(
+    validate_aligned_dataarrays(
+        reference,
+        candidate,
+        label=label,
+        dims_message=(
             f"{label} dimensions/sizes do not match the first edge: "
             f"{candidate.dims}/{dict(candidate.sizes)} != "
             f"{reference.dims}/{dict(reference.sizes)}"
-        )
-    for dimension in reference.dims:
-        reference_coord = reference.coords.get(dimension)
-        candidate_coord = candidate.coords.get(dimension)
-        if reference_coord is None or candidate_coord is None:
-            if reference_coord is not None or candidate_coord is not None:
-                raise ValueError(
-                    f"{label} coordinate metadata differs for {dimension!r}"
-                )
-        elif not reference_coord.equals(candidate_coord):
-            raise ValueError(f"{label} coordinates differ for {dimension!r}")
-    validate_matching_spatial_ref(reference, candidate, label=label)
+        ),
+    )
 
 
 def _edge_data(edge: xr.Dataset, dswe_variable: str) -> xr.DataArray:
-    if not isinstance(edge, xr.Dataset):
-        raise TypeError("each temporal edge must be an xarray.Dataset")
     if edge.attrs.get("temporal_edge") != _TEMPORAL_EDGE:
         raise ValueError(
             "each temporal edge must declare temporal_edge='reference_to_secondary'"
@@ -80,7 +76,7 @@ def _edge_data(edge: xr.Dataset, dswe_variable: str) -> xr.DataArray:
     dswe = edge[dswe_variable]
     if dswe.ndim == 0:
         raise ValueError("pairwise dSWE must have at least one spatial dimension")
-    if dswe.attrs.get("units") not in _SUPPORTED_DSWE_UNITS:
+    if dswe.attrs.get("units") not in METRE_UNITS:
         raise ValueError(
             f"{dswe_variable} must declare dSWE units in metres; "
             f"got {dswe.attrs.get('units')!r}"
@@ -108,7 +104,7 @@ def _edge_data(edge: xr.Dataset, dswe_variable: str) -> xr.DataArray:
             "expected 'secondary_minus_reference'"
         )
     phase_definition = dswe.attrs.get("phase_difference_definition")
-    if phase_definition not in {None, "reference_minus_secondary"}:
+    if phase_definition not in {None, PHASE_DEFINITION}:
         raise ValueError(
             f"{dswe_variable} uses phase definition {phase_definition!r}; expected "
             "the SnowIn convention 'reference_minus_secondary'"
@@ -160,6 +156,8 @@ def accumulate_dswe(
         raise ValueError("edges must contain at least one temporal edge")
 
     records: list[dict[str, object]] = []
+    epoch_times: list[datetime] = []
+    first_reference_time: datetime | None = None
     edge_dswe_values: list[xr.DataArray] = []
     edge_support_values: list[xr.DataArray] = []
     spatial_reference: xr.DataArray | None = None
@@ -187,12 +185,14 @@ def accumulate_dswe(
                 f"reference_time={reference_time.isoformat()} does not equal "
                 f"prior secondary_time={prior_secondary.isoformat()}"
             )
-        if index == 0 and initial_time is not None:
-            requested_initial = _parse_utc(initial_time, "initial_time")
-            if reference_time != requested_initial:
-                raise ValueError(
-                    "initial_time does not match the first edge reference_time"
-                )
+        if index == 0:
+            first_reference_time = reference_time
+            if initial_time is not None:
+                requested_initial = _parse_utc(initial_time, "initial_time")
+                if reference_time != requested_initial:
+                    raise ValueError(
+                        "initial_time does not match the first edge reference_time"
+                    )
 
         dswe = _edge_data(edge, dswe_variable)
         support = _edge_support(edge, dswe)
@@ -204,10 +204,10 @@ def accumulate_dswe(
             assert first_edge is not None
             validate_matching_spatial_ref(first_edge, edge, label=f"edge {index}")
             _validate_alignment(spatial_reference, dswe, label="dSWE edge")
-            _validate_alignment(spatial_reference, support, label="edge support")
 
         edge_dswe_values.append(dswe.where(support))
         edge_support_values.append(support)
+        epoch_times.append(secondary_time)
         records.append(
             {
                 "index": index,
@@ -219,9 +219,9 @@ def accumulate_dswe(
 
     assert spatial_reference is not None
     assert first_edge is not None
-    time_strings = [str(record["secondary_time"]) for record in records]
+    assert first_reference_time is not None
     if include_initial_epoch:
-        time_strings = [str(records[0]["reference_time"]), *time_strings]
+        epoch_times = [first_reference_time, *epoch_times]
         initial_support = edge_support_values[0].copy(deep=False)
         zero_initial = xr.zeros_like(
             spatial_reference, dtype=SCIENCE_FLOAT_DTYPE
@@ -230,10 +230,7 @@ def accumulate_dswe(
         edge_support_values = [initial_support, *edge_support_values]
 
     times = np.array(
-        [
-            datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
-            for ts in time_strings
-        ],
+        [ts.replace(tzinfo=None) for ts in epoch_times],
         dtype="datetime64[ns]",
     )
     time_index = xr.IndexVariable("time", times)
@@ -271,17 +268,14 @@ def accumulate_dswe(
         "scope": "per_sample_and_path_endpoint",
         "meaning": "all pairwise dSWE edges through this endpoint are supported",
     }
-    output_coords: dict[str, xr.DataArray] = {}
-    if "spatial_ref" in first_edge.coords:
-        output_coords["spatial_ref"] = first_edge.coords["spatial_ref"]
-    elif "spatial_ref" in first_edge.data_vars:
-        output_coords["spatial_ref"] = first_edge.data_vars["spatial_ref"]
+    spatial_ref = extract_spatial_ref(first_edge)
+    output_coords = {"spatial_ref": spatial_ref} if spatial_ref is not None else None
     return xr.Dataset(
         {
             "cumulative_dswe": cumulative_by_time,
             "temporal_path_supported": support_by_time,
         },
-        coords=output_coords or None,
+        coords=output_coords,
         attrs={
             "temporal_accumulation": "strict_chronological_path",
             "dswe_difference_definition": DSWE_DEFINITION,

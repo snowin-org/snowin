@@ -1,4 +1,4 @@
-"""Convert NISAR phase and build an xarray pair Dataset."""
+"""Build canonical SnowIn xarray pair Datasets and normalize source phase."""
 
 from __future__ import annotations
 
@@ -10,11 +10,10 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from .._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION
-from .._precision import as_science_float
-from .._timestamps import iso_utc_timestamp, parse_utc_timestamp
-from .._validation import validate_positive_scalar
-from ._nisar_hdf5 import decode_hdf5_scalar
+from ._phase_contract import DSWE_DEFINITION, PHASE_DEFINITION
+from ._precision import as_science_float
+from ._timestamps import iso_utc_timestamp, parse_utc_timestamp
+from ._validation import RADIAN_UNITS, decode_scalar_value, validate_positive_scalar
 
 __all__ = [
     "NISAR_GUNW_PHASE_TRANSFORM",
@@ -28,30 +27,33 @@ NISAR_GUNW_SOURCE_PHASE_DEFINITION = "reference_minus_secondary"
 NISAR_GUNW_PHASE_TRANSFORM = "identity"
 """Transformation from source phase to the SnowIn phase convention."""
 
-_SNOWIN_PHASE_DEFINITION = PHASE_DEFINITION
 _KNOWN_PHASE_DEFINITIONS = {
     "secondary_minus_reference",
     "reference_minus_secondary",
 }
 
 
-def _positive_scalar(name: str, value: object) -> float:
-    return validate_positive_scalar(name, value)
-
-
-def _iso_utc(value: object, name: str) -> str:
-    return iso_utc_timestamp(value, name)
+def _serialize_attr_value(value: Any) -> Any:
+    decoded = decode_scalar_value(value)
+    if isinstance(decoded, (str, int, float, bool)) or decoded is None:
+        return decoded
+    return json.dumps(decoded, default=str)
 
 
 def _serializable_attrs(attrs: Mapping[str, Any]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in attrs.items():
-        decoded = decode_hdf5_scalar(value)
-        if isinstance(decoded, (str, int, float, bool)) or decoded is None:
-            result[str(key)] = decoded
-        else:
-            result[str(key)] = json.dumps(decoded, default=str)
-    return result
+    return {str(key): _serialize_attr_value(value) for key, value in attrs.items()}
+
+
+def _require_radian_units(
+    attrs: Mapping[str, Any], label: str, *, normalize_case: bool = False
+) -> str:
+    raw = attrs.get("units")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise ValueError(f"{label} units are missing; expected radians")
+    checked = str(raw).strip().lower() if normalize_case else raw
+    if checked not in RADIAN_UNITS:
+        raise ValueError(f"{label} units {checked!r} are unsupported; expected radians")
+    return str(checked)
 
 
 def _require_2d(name: str, value: xr.DataArray) -> None:
@@ -88,11 +90,10 @@ def _validate_source_convention(source: object) -> str:
 def _convert_source_phase(
     phase: xr.DataArray, source_definition: str
 ) -> tuple[xr.DataArray, str]:
-    """Convert a known source phase direction to the SnowIn convention."""
-    source_definition = _validate_source_convention(source_definition)
+    """Convert a validated source phase direction to the SnowIn convention."""
     if (
         phase.attrs.get("snowin_schema_version") == "0.1"
-        and source_definition == _SNOWIN_PHASE_DEFINITION
+        and source_definition == PHASE_DEFINITION
     ):
         raise ValueError(
             "legacy SnowIn schema 0.1 phase cannot be relabeled; "
@@ -106,7 +107,7 @@ def _convert_source_phase(
             "declare the current numeric phase convention, not its original source"
         )
     phase = as_science_float(phase)
-    if source_definition == _SNOWIN_PHASE_DEFINITION:
+    if source_definition == PHASE_DEFINITION:
         snowin_phase = phase
         transform = NISAR_GUNW_PHASE_TRANSFORM
     else:
@@ -118,7 +119,7 @@ def _convert_source_phase(
     snowin_phase.attrs.update(
         {
             "units": "rad",
-            "phase_difference_definition": _SNOWIN_PHASE_DEFINITION,
+            "phase_difference_definition": PHASE_DEFINITION,
             "source_phase_difference_definition": source_definition,
             "phase_transform": transform,
             "snowin_schema_version": "0.2",
@@ -166,10 +167,10 @@ def _build_phase_normalized_dataset(
         "secondary_time": secondary_time,
         "temporal_edge": "reference_to_secondary",
         "dswe_difference_definition": DSWE_DEFINITION,
-        "phase_difference_definition": _SNOWIN_PHASE_DEFINITION,
+        "phase_difference_definition": PHASE_DEFINITION,
         "source_phase_difference_definition": source_definition,
         "phase_transform": transform,
-        "wavelength_m": _positive_scalar("wavelength_m", wavelength_m),
+        "wavelength_m": validate_positive_scalar("wavelength_m", wavelength_m),
         "source_product_type": source_product_type,
     }
     if source_granule_id is not None:
@@ -268,29 +269,12 @@ def normalize_gunw_pair(
         raise TypeError("spatial_ref must be a scalar xarray.DataArray")
 
     source_definition = _validate_source_convention(source_phase_difference_definition)
-    wavelength_m = _positive_scalar("wavelength_m", wavelength_m)
-    reference_time = _iso_utc(reference_time, "reference_time")
-    secondary_time = _iso_utc(secondary_time, "secondary_time")
+    wavelength_m = validate_positive_scalar("wavelength_m", wavelength_m)
+    reference_time = iso_utc_timestamp(reference_time, "reference_time")
+    secondary_time = iso_utc_timestamp(secondary_time, "secondary_time")
 
-    phase_units = phase.attrs.get("units")
-    if phase_units is None or (
-        isinstance(phase_units, str) and not phase_units.strip()
-    ):
-        raise ValueError("source phase units are missing; expected radians")
-    if phase_units not in {"rad", "radian", "radians"}:
-        raise ValueError(
-            f"source phase units {phase_units!r} are unsupported; expected radians"
-        )
-    incidence_units = incidence_angle.attrs.get("units")
-    if incidence_units is None or (
-        isinstance(incidence_units, str) and not incidence_units.strip()
-    ):
-        raise ValueError("incidence_angle units are missing; expected radians")
-    if incidence_units not in {"rad", "radian", "radians"}:
-        raise ValueError(
-            f"incidence_angle units {incidence_units!r} are unsupported; "
-            "expected radians"
-        )
+    _require_radian_units(phase.attrs, "source phase")
+    _require_radian_units(incidence_angle.attrs, "incidence_angle")
     incidence_reference = incidence_angle.attrs.get("incidence_angle_reference")
     if incidence_reference is None:
         raise ValueError("incidence_angle_reference is missing")

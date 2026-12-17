@@ -111,6 +111,10 @@ def test_dask_support_rejects_nonbinary_values_when_computed():
 
 
 def test_canonical_support_categories_include_connected_component_and_land_valid():
+    from snowin.support import SUPPORT_CATEGORIES
+
+    assert "connected_component_valid" in SUPPORT_CATEGORIES
+    assert "land_valid" in SUPPORT_CATEGORIES
     support = build_support_dataset(
         connected_component_valid=_layer([[True, False], [True, True]], name="cc"),
         land_valid=_layer([[True, True], [False, True]], name="land"),
@@ -118,3 +122,31 @@ def test_canonical_support_categories_include_connected_component_and_land_valid
     )
     mask = compose_support_mask(support, ["connected_component_valid", "land_valid"])
     np.testing.assert_array_equal(mask.values, [[True, False], [False, True]])
+
+
+def test_compose_support_mask_single_boolean_layer_preserves_source_attrs():
+    orig_attrs = {
+        "units": "1",
+        "long_name": "valid incidence geometry support",
+        "grid_mapping": "spatial_ref",
+    }
+    geom = _layer([[True, False], [True, True]], name="geometry_valid")
+    geom.attrs = dict(orig_attrs)
+    pair = xr.Dataset({"geometry_valid": geom})
+
+    composed = compose_support_mask(pair, ["geometry_valid"], name="pairwise_supported")
+    assert composed.name == "pairwise_supported"
+    assert pair["geometry_valid"].attrs == orig_attrs
+    np.testing.assert_array_equal(composed.values, [[True, False], [True, True]])
+
+    da = pytest.importorskip("dask.array")
+    lazy_geom = geom.chunk({"y": 1, "x": 1})
+    lazy_pair = xr.Dataset({"geometry_valid": lazy_geom})
+    lazy_composed = compose_support_mask(
+        lazy_pair, ["geometry_valid"], name="pairwise_supported"
+    )
+    assert isinstance(lazy_composed.data, da.Array)
+    assert lazy_pair["geometry_valid"].attrs == orig_attrs
+    np.testing.assert_array_equal(
+        lazy_composed.compute().values, [[True, False], [True, True]]
+    )

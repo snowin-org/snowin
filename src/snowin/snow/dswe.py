@@ -26,9 +26,6 @@ from ._validate_dswe import validate_density, validate_inputs
 LEINSS_SNOW_PATH_CONSTANT = 1.59
 """Empirical dry-snow path constant in the Leinss approximation."""
 
-SNOWIN_PHASE_DEFINITION = PHASE_DEFINITION
-"""SnowIn's required phase orientation."""
-
 GUNERIUSSEN_WATER_DENSITY_KG_M3 = 1000.0
 """Stock water density used to convert snow-depth change to dSWE."""
 
@@ -59,13 +56,13 @@ _OUTPUT_ATTRS = {
         "quantity": "pairwise_dSWE",
         "dswe_difference_definition": DSWE_DEFINITION,
         "long_name": "pairwise change in snow water equivalent",
-        "phase_difference_definition": SNOWIN_PHASE_DEFINITION,
+        "phase_difference_definition": PHASE_DEFINITION,
     },
     "phase": {
         "units": "rad",
         "quantity": "expected_dry_snow_phase",
         "long_name": "modeled dry-snow interferometric phase",
-        "phase_difference_definition": SNOWIN_PHASE_DEFINITION,
+        "phase_difference_definition": PHASE_DEFINITION,
         "dswe_difference_definition": DSWE_DEFINITION,
     },
 }

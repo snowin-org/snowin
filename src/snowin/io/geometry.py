@@ -16,7 +16,12 @@ import numpy as np
 import xarray as xr
 
 from .._precision import SCIENCE_FLOAT_DTYPE
-from .._validation import resolve_epsg_code, validate_matching_spatial_ref
+from .._validation import (
+    METRE_UNITS,
+    parse_positive_epsg,
+    resolve_epsg_code,
+    validate_matching_spatial_ref,
+)
 from ._geometry_dask import (
     _block_gradients,
     _build_enu_jacobian,
@@ -59,7 +64,6 @@ _DEM_SOURCE_METADATA: dict[DEMSource, dict[str, str]] = {
     },
 }
 
-_METRE_UNITS = {"m", "meter", "meters", "metre", "metres"}
 _ELLIPSOIDAL_HEIGHT_REFERENCES = {
     "ellipsoid",
     "ellipsoidal",
@@ -107,7 +111,7 @@ def _validate_dem_units(
         if required:
             raise ValueError(f"{label} must declare elevation units of metres")
         return
-    if not isinstance(units, str) or units.strip().casefold() not in _METRE_UNITS:
+    if not isinstance(units, str) or units.strip().casefold() not in METRE_UNITS:
         raise ValueError(f"{label} must use elevation units of metres; got {units!r}")
 
 
@@ -145,17 +149,9 @@ def _regular_axis_spacing(name: str, coordinate: np.ndarray) -> float:
 
 
 def _integer_epsg_code(value: object, *, label: str = "DEM DataArray") -> int:
-    if isinstance(value, (bool, np.bool_)):
+    code = parse_positive_epsg(value)
+    if code is None:
         raise ValueError(f"{label} epsg_code must be an integer EPSG code")
-    try:
-        code = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{label} epsg_code must be an integer EPSG code") from exc
-    try:
-        if float(value) != code or code <= 0:
-            raise ValueError(f"{label} epsg_code must be an integer EPSG code")
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{label} epsg_code must be an integer EPSG code") from exc
     return code
 
 
@@ -355,8 +351,7 @@ def _reproject_bilinear(
     destination = np.full((y.size, x.size), np.nan, dtype=float)
     valid_source = np.isfinite(source_values).astype(float)
     source_filled = np.where(np.isfinite(source_values), source_values, 0.0)
-    flip_dst_y, flip_dst_x = _axis_flip_flags(x, y)
-    target_transform = _coordinate_transform(x, y)
+    target_transform, flip_dst_y, flip_dst_x = _grid_transform_and_flips(x, y)
     target_crs = CRS.from_epsg(int(epsg_code))
     weights = np.zeros_like(destination, dtype=float)
     reproject(
@@ -507,20 +502,51 @@ def _resolve_ellipsoidal_elevation(
     )
 
 
-def _sorted_axis(
-    coordinate: np.ndarray, values: np.ndarray, axis: int
-) -> tuple[np.ndarray, np.ndarray]:
-    coordinate = np.asarray(coordinate, dtype=float)
-    if coordinate.ndim != 1 or coordinate.size < 2:
-        raise ValueError(
-            "interpolation coordinates must be one-dimensional with at least two values"
-        )
-    difference = np.diff(coordinate)
-    if np.all(difference > 0):
-        return coordinate, values
-    if np.all(difference < 0):
-        return coordinate[::-1], np.flip(values, axis=axis)
-    raise ValueError("interpolation coordinates must be strictly monotonic")
+def _orient_lookup_axes(
+    *coordinates: np.ndarray,
+) -> tuple[tuple[np.ndarray, ...], tuple[bool, ...]]:
+    """Validate strictly monotonic 1-D lookup axes and return ascending axes + flip flags."""
+    sorted_axes: list[np.ndarray] = []
+    flip_flags: list[bool] = []
+    for raw in coordinates:
+        axis = np.asarray(raw, dtype=float)
+        if axis.ndim != 1 or axis.size < 2:
+            raise ValueError(
+                "interpolation coordinates must be one-dimensional with at least two values"
+            )
+        diff = np.diff(axis)
+        if np.all(diff > 0):
+            sorted_axes.append(axis)
+            flip_flags.append(False)
+        elif np.all(diff < 0):
+            sorted_axes.append(axis[::-1])
+            flip_flags.append(True)
+        else:
+            raise ValueError("interpolation coordinates must be strictly monotonic")
+    return tuple(sorted_axes), tuple(flip_flags)
+
+
+def _apply_axis_flips(values: np.ndarray, flip_flags: tuple[bool, ...]) -> np.ndarray:
+    result = values
+    for axis, flip in enumerate(flip_flags):
+        if flip:
+            result = np.flip(result, axis=axis)
+    return result
+
+
+def _check_lookup_bounds(
+    point_axes: tuple[np.ndarray, ...],
+    lookup_axes: tuple[np.ndarray, ...],
+    *,
+    out_of_bounds: Literal["raise", "nan"],
+    message: str,
+) -> None:
+    if out_of_bounds == "raise" and any(
+        np.nanmin(point_axis) < lookup_axis[0]
+        or np.nanmax(point_axis) > lookup_axis[-1]
+        for point_axis, lookup_axis in zip(point_axes, lookup_axes)
+    ):
+        raise ValueError(message)
 
 
 _LOS_UNIT_TOLERANCE = 1e-2
@@ -616,21 +642,18 @@ def _compute_local_incidence_components(
 
     if out_of_bounds not in {"raise", "nan"}:
         raise ValueError("out_of_bounds must be 'raise' or 'nan'")
-    sorted_height, _ = _sorted_axis(heights, arrays[0], 0)
-    sorted_y, _ = _sorted_axis(y_radar, arrays[0], 1)
-    sorted_x, _ = _sorted_axis(x_radar, arrays[0], 2)
+    lookup_axes, axis_flips = _orient_lookup_axes(heights, y_radar, x_radar)
+    sorted_height, sorted_y, sorted_x = lookup_axes
     if not np.isfinite(elevation).any():
         raise ValueError(f"{source_label} contains no finite elevation values")
-    lookup_axes = (sorted_height, sorted_y, sorted_x)
-    point_axes = (elevation, y, x)
-    if out_of_bounds == "raise" and any(
-        np.nanmin(point_axis) < lookup_axis[0]
-        or np.nanmax(point_axis) > lookup_axis[-1]
-        for point_axis, lookup_axis in zip(point_axes, lookup_axes)
-    ):
-        raise ValueError(
+    _check_lookup_bounds(
+        (elevation, y, x),
+        lookup_axes,
+        out_of_bounds=out_of_bounds,
+        message=(
             f"{source_label} surface or target grid extends outside the GUNW LOS lookup cube"
-        )
+        ),
+    )
 
     if effective_epsg is not None:
         _require_rasterio()
@@ -643,12 +666,7 @@ def _compute_local_incidence_components(
         terrain_normal_frame = "projected_grid_assumed_enu"
 
     _progress("interpolating GUNW LOS vectors onto the DEM surface", progress)
-    sorted_arrays = []
-    for values in arrays:
-        _, values = _sorted_axis(heights, values, 0)
-        _, values = _sorted_axis(y_radar, values, 1)
-        _, values = _sorted_axis(x_radar, values, 2)
-        sorted_arrays.append(values)
+    sorted_arrays = [_apply_axis_flips(values, axis_flips) for values in arrays]
 
     if geometry_chunks is None:
         _progress("deriving terrain normals and incidence angles", progress)
@@ -887,24 +905,24 @@ def _validate_projected_epsg(epsg_code: int, *, label: str) -> None:
         return
 
 
-def _coordinate_transform(x: np.ndarray, y: np.ndarray):
+def _grid_transform_and_flips(x: np.ndarray, y: np.ndarray):
+    """Return (north-up east-right Affine, flip_y, flip_x) for a regular 1-D grid."""
     _require_rasterio()
     from rasterio.transform import from_origin
 
-    x = np.asarray(x)
-    y = np.asarray(y)
-    dx = abs(_regular_axis_spacing("x", x))
-    dy = abs(_regular_axis_spacing("y", y))
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    return from_origin(float(np.min(x) - dx / 2), float(np.max(y) + dy / 2), dx, dy)
-
-
-def _axis_flip_flags(x: np.ndarray, y: np.ndarray) -> tuple[bool, bool]:
-    """Return (flip_y, flip_x) needed to put a regular grid in north-up east-right order."""
-    dx = _regular_axis_spacing("x", x)
-    dy = _regular_axis_spacing("y", y)
-    return dy > 0.0, dx < 0.0
+    x_arr = np.asarray(x)
+    y_arr = np.asarray(y)
+    dx = _regular_axis_spacing("x", x_arr)
+    dy = _regular_axis_spacing("y", y_arr)
+    x_f = np.asarray(x_arr, dtype=float)
+    y_f = np.asarray(y_arr, dtype=float)
+    transform = from_origin(
+        float(np.min(x_f) - abs(dx) / 2),
+        float(np.max(y_f) + abs(dy) / 2),
+        abs(dx),
+        abs(dy),
+    )
+    return transform, dy > 0.0, dx < 0.0
 
 
 def _apply_flips(values: np.ndarray, *, flip_y: bool, flip_x: bool) -> np.ndarray:
@@ -914,6 +932,20 @@ def _apply_flips(values: np.ndarray, *, flip_y: bool, flip_x: bool) -> np.ndarra
     if flip_x:
         result = np.flip(result, axis=1)
     return np.ascontiguousarray(result)
+
+
+def _prepare_dataarray_for_reproject(da: xr.DataArray, epsg_code: int):
+    """Orient a regular 2-D DataArray north-up/east-right with its CRS and Affine."""
+    _require_rasterio()
+    from rasterio.crs import CRS
+
+    source_x = np.asarray(da.coords["x"].data)
+    source_y = np.asarray(da.coords["y"].data)
+    source_transform, flip_y, flip_x = _grid_transform_and_flips(source_x, source_y)
+    source_values = _apply_flips(
+        np.asarray(da.data, dtype=float), flip_y=flip_y, flip_x=flip_x
+    )
+    return source_values, CRS.from_epsg(int(epsg_code)), source_transform
 
 
 def _open_vertical_correction(
@@ -954,18 +986,9 @@ def _open_vertical_correction(
             and np.array_equal(correction.coords["y"].data, y)
         ):
             return correction
-        source_values = np.asarray(correction.data, dtype=float)
-        source_x = np.asarray(correction.coords["x"].data)
-        source_y = np.asarray(correction.coords["y"].data)
-        flip_src_y, flip_src_x = _axis_flip_flags(source_x, source_y)
-        source_values = _apply_flips(
-            source_values, flip_y=flip_src_y, flip_x=flip_src_x
+        source_values, source_crs, source_transform = _prepare_dataarray_for_reproject(
+            correction, correction_epsg_int
         )
-        _require_rasterio()
-        from rasterio.crs import CRS
-
-        source_crs = CRS.from_epsg(correction_epsg_int)
-        source_transform = _coordinate_transform(source_x, source_y)
         source_label = "xarray.DataArray"
     else:
         source_values, source_crs, source_transform = _read_raster_band(
@@ -1040,10 +1063,10 @@ def _open_dem(
             result.attrs["dem_grid_alignment"] = "already_aligned"
             result.attrs["dem_resampling_method"] = "none"
             return result
-        source_values = np.asarray(dem.data, dtype=float)
-        source_x = np.asarray(dem.coords["x"].data)
-        source_y = np.asarray(dem.coords["y"].data)
-        source_crs = dem_epsg
+        source_values, source_crs, source_transform = _prepare_dataarray_for_reproject(
+            dem, dem_epsg
+        )
+        source_epsg_code: int | None = dem_epsg
     else:
         source_attrs = {}
         source_values, source_crs, source_transform = _read_raster_band(
@@ -1052,19 +1075,11 @@ def _open_dem(
         _validate_raster_vertical_crs(
             source_crs, dem_source, label=f"{source_label} raster"
         )
-        source_x = None
-        source_y = None
+        _require_rasterio()
+        from rasterio.crs import CRS
 
-    _require_rasterio()
-    from rasterio.crs import CRS
+        source_epsg_code = CRS.from_user_input(source_crs).to_epsg()
 
-    if source_x is not None:
-        flip_src_y, flip_src_x = _axis_flip_flags(source_x, source_y)
-        source_values = _apply_flips(
-            source_values, flip_y=flip_src_y, flip_x=flip_src_x
-        )
-        source_transform = _coordinate_transform(source_x, source_y)
-        source_crs = CRS.from_epsg(int(source_crs))
     destination = _reproject_bilinear(
         source_values,
         source_transform=source_transform,
@@ -1073,11 +1088,6 @@ def _open_dem(
         y=y,
         epsg_code=epsg_code,
         label=source_label,
-    )
-    source_epsg_code = (
-        int(source_crs)
-        if isinstance(source_crs, (int, np.integer))
-        else CRS.from_user_input(source_crs).to_epsg()
     )
     result_attrs: dict[str, object] = {
         "units": "m",
@@ -1102,6 +1112,21 @@ def _open_dem(
         name=f"{dem_source}_elevation",
         attrs=result_attrs,
     )
+
+
+def _eval_regular_grid_scalar(
+    axes: tuple[np.ndarray, ...],
+    values: np.ndarray,
+    query_arrays: tuple[np.ndarray, ...],
+    out_shape: tuple[int, int],
+) -> np.ndarray:
+    """Evaluate a 2-D or 3-D SciPy RegularGridInterpolator eagerly in Float32."""
+    interpolator_cls = _require_scipy_interpolator(
+        "Radar-grid interpolation requires SnowIn's optional 'geometry' extra (scipy)"
+    )
+    interpolator = interpolator_cls(axes, values, bounds_error=False, fill_value=np.nan)
+    points = np.column_stack([arr.ravel() for arr in query_arrays])
+    return interpolator(points).reshape(out_shape).astype(SCIENCE_FLOAT_DTYPE)
 
 
 def interpolate_radar_grid_to_dem(
@@ -1170,42 +1195,28 @@ def interpolate_radar_grid_to_dem(
 
     x = np.asarray(dem.coords["x"].data, dtype=float)
     y = np.asarray(dem.coords["y"].data, dtype=float)
+    y_radar = np.asarray(screen.coords["radar_y"].data, dtype=float)
+    x_radar = np.asarray(screen.coords["radar_x"].data, dtype=float)
+    values = np.asarray(screen.data, dtype=float)
 
-    if screen.dims == ("radar_height", "radar_y", "radar_x"):
+    if uses_height:
         heights = np.asarray(screen.coords["radar_height"].data, dtype=float)
-        y_radar = np.asarray(screen.coords["radar_y"].data, dtype=float)
-        x_radar = np.asarray(screen.coords["radar_x"].data, dtype=float)
-        values = np.asarray(screen.data, dtype=float)
-        sorted_height, values = _sorted_axis(heights, values, 0)
-        sorted_y, values = _sorted_axis(y_radar, values, 1)
-        sorted_x, values = _sorted_axis(x_radar, values, 2)
-        if out_of_bounds == "raise" and any(
-            np.nanmin(point_axis) < lookup_axis[0]
-            or np.nanmax(point_axis) > lookup_axis[-1]
-            for point_axis, lookup_axis in zip(
-                (elevation, y, x), (sorted_height, sorted_y, sorted_x)
-            )
-        ):
-            raise ValueError(
-                f"DEM surface or target grid extends outside radar-grid {screen.name or 'screen'} cube"
-            )
+        lookup_axes, axis_flips = _orient_lookup_axes(heights, y_radar, x_radar)
+        sorted_height, sorted_y, sorted_x = lookup_axes
+        values = _apply_axis_flips(values, axis_flips)
+        _check_lookup_bounds(
+            (elevation, y, x),
+            lookup_axes,
+            out_of_bounds=out_of_bounds,
+            message=(
+                f"DEM surface or target grid extends outside radar-grid "
+                f"{screen.name or 'screen'} cube"
+            ),
+        )
         if geometry_chunks is None:
-            interpolator_cls = _require_scipy_interpolator(
-                "Radar-grid interpolation requires SnowIn's optional "
-                "'geometry' extra (scipy)"
-            )
-            interpolator = interpolator_cls(
-                (sorted_height, sorted_y, sorted_x),
-                values,
-                bounds_error=False,
-                fill_value=np.nan,
-            )
             yy, xx = np.meshgrid(y, x, indexing="ij")
-            points = np.column_stack((elevation.ravel(), yy.ravel(), xx.ravel()))
-            out_data = (
-                interpolator(points)
-                .reshape(elevation.shape)
-                .astype(SCIENCE_FLOAT_DTYPE)
+            out_data = _eval_regular_grid_scalar(
+                lookup_axes, values, (elevation, yy, xx), elevation.shape
             )
             execution = "eager"
         else:
@@ -1223,34 +1234,20 @@ def interpolate_radar_grid_to_dem(
                 values=values,
             )
             execution = "dask_blockwise"
-    elif screen.dims == ("radar_y", "radar_x"):
-        y_radar = np.asarray(screen.coords["radar_y"].data, dtype=float)
-        x_radar = np.asarray(screen.coords["radar_x"].data, dtype=float)
-        values = np.asarray(screen.data, dtype=float)
-        sorted_y, values = _sorted_axis(y_radar, values, 0)
-        sorted_x, values = _sorted_axis(x_radar, values, 1)
-        if out_of_bounds == "raise" and any(
-            np.nanmin(point_axis) < lookup_axis[0]
-            or np.nanmax(point_axis) > lookup_axis[-1]
-            for point_axis, lookup_axis in zip((y, x), (sorted_y, sorted_x))
-        ):
-            raise ValueError(
+    else:
+        lookup_axes, axis_flips = _orient_lookup_axes(y_radar, x_radar)
+        values = _apply_axis_flips(values, axis_flips)
+        _check_lookup_bounds(
+            (y, x),
+            lookup_axes,
+            out_of_bounds=out_of_bounds,
+            message=(
                 f"target grid extends outside 2-D radar-grid {screen.name or 'screen'}"
-            )
-        interpolator_cls = _require_scipy_interpolator(
-            "Radar-grid interpolation requires SnowIn's optional "
-            "'geometry' extra (scipy)"
-        )
-        interpolator = interpolator_cls(
-            (sorted_y, sorted_x),
-            values,
-            bounds_error=False,
-            fill_value=np.nan,
+            ),
         )
         yy, xx = np.meshgrid(y, x, indexing="ij")
-        points = np.column_stack((yy.ravel(), xx.ravel()))
-        out_data = (
-            interpolator(points).reshape(elevation.shape).astype(SCIENCE_FLOAT_DTYPE)
+        out_data = _eval_regular_grid_scalar(
+            lookup_axes, values, (yy, xx), elevation.shape
         )
         execution = "eager"
 

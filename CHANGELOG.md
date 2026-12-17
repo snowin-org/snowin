@@ -9,6 +9,26 @@ support layers, directed chronological dSWE accumulation, and NISAR L2 GUNW
 ingestion with ENU terrain-local incidence geometry. Pair Datasets use layout
 schema version `0.2` and canonical `Float32` science arrays.
 
+### Pre-release module cleanup and internal simplification
+
+- Move non-I/O pair Dataset builder and phase-sign normalization from
+  `snowin.io.phase_normalization` to `snowin.pair_builder` (preserving the
+  `snowin.io` re-export of `normalize_gunw_pair` and its convention constants).
+- Rename `snowin.reference` to `snowin.phase_reference` to avoid ambiguity with
+  general reference modules and reference-vs-secondary InSAR acquisition roles
+  (top-level exports such as `snowin.reference_phase` are unchanged).
+- Flatten and slim `snowin.quality.support` into `snowin.support`, dropping the
+  single-file `quality/` subpackage, short-circuiting boolean layer validation,
+  and streamlining the README example to compose masks directly from `pair`.
+- Deduplicate shared alignment, EPSG, unit, spatial-ref, connected-component
+  provenance, and Dask blockwise helpers across `_validation.py`, `io/`,
+  `corrections/`, `phase_reference/`, `snow/`, and `temporal.py`, and decompose
+  monolithic orchestration functions in `io/nisar_product.py` and
+  `corrections/atmosphere.py` for scannability.
+- Document ISCE3 source verification for the `ionosphere` screen sign
+  (`"subtract"`) alongside tropospheric (`"subtract"`) and solid-Earth tide
+  (`"add"`) screens in `docs/scientific_sources.md`.
+
 ### Float32 conditioning, temporal accumulation guards, and worked notebooks
 
 - Re-check range bounds after casting to canonical `Float32` in

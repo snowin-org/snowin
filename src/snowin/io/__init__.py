@@ -1,5 +1,10 @@
 """Optional product adapters for SnowIn-supported inputs."""
 
+from ..pair_builder import (
+    NISAR_GUNW_PHASE_TRANSFORM,
+    NISAR_GUNW_SOURCE_PHASE_DEFINITION,
+    normalize_gunw_pair,
+)
 from .geometry import (
     DEMSource,
     compute_local_incidence,
@@ -12,11 +17,6 @@ from .nisar_product import (
     decode_gunw_wrs_mask,
     open_gunw,
     read_gunw_wavelength_m,
-)
-from .phase_normalization import (
-    NISAR_GUNW_PHASE_TRANSFORM,
-    NISAR_GUNW_SOURCE_PHASE_DEFINITION,
-    normalize_gunw_pair,
 )
 
 __all__ = [

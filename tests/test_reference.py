@@ -7,11 +7,12 @@ import pytest
 import xarray as xr
 
 from snowin import reference_phase
-from snowin.reference import (
+from snowin.phase_reference import (
     MANUAL_OFFSET_METHOD,
     MEAN_OFFSET_METHOD,
     MEDIAN_OFFSET_METHOD,
     SINGLE_STATION_METHOD,
+    estimate_reference_offset,
 )
 
 
@@ -380,3 +381,24 @@ def test_reference_phase_records_connected_component_provenance_without_dropping
     assert res.attrs["reference_includes_unconnected_component"] is True
     assert res.attrs["reference_spans_multiple_components"] is True
     np.testing.assert_array_equal(res.reference_connected_component.values, [0, 1, 2])
+
+
+def test_estimate_reference_offset_preserves_contributor_coord_attrs():
+    observed, expected, weights, ids = _contributors([1.5, 2.5], [0.5, 0.5], [1.0, 1.0])
+    observed = observed.assign_coords(
+        station=xr.Variable(
+            ("station",),
+            observed.coords["station"].values,
+            attrs={"long_name": "SNOTEL station"},
+        )
+    )
+    estimate = estimate_reference_offset(
+        observed,
+        expected,
+        weights,
+        contributor_id=ids,
+        method=MEAN_OFFSET_METHOD,
+    )
+    assert estimate.coords["reference_contributor"].attrs == {
+        "long_name": "SNOTEL station"
+    }

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import xarray as xr
@@ -13,6 +13,7 @@ import xarray as xr
 from .._phase_contract import PHASE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
 from .._validation import (
+    extract_spatial_ref,
     preserve_close_callback,
     resolve_epsg_code,
     validate_matching_spatial_ref,
@@ -21,7 +22,9 @@ from ._validate_reference import (
     REFERENCE_CONTRIBUTOR_DIM,
     declared_expected_phase_1d,
     declared_expected_phase_2d,
+    extract_component_provenance,
     require_boolean_mask,
+    require_canonical_yx_phase,
     require_grid_aligned,
     require_metre_units,
     require_pair,
@@ -114,9 +117,7 @@ def _parse_station_table(
     if has("x", "y"):
         xs, ys = column("x"), column("y")
     elif has("lon", "lat"):
-        epsg = resolve_epsg_code(
-            pair.coords.get("spatial_ref", pair.data_vars.get("spatial_ref"))
-        )
+        epsg = resolve_epsg_code(extract_spatial_ref(pair))
         if epsg is None:
             raise ValueError(
                 "pair spatial_ref must declare epsg_code to project station lon/lat"
@@ -172,6 +173,27 @@ def _modal_connected_component(cc_valid: np.ndarray) -> tuple[int, bool, bool]:
     return modal, modal == 0, bool(unique.size > 1)
 
 
+class _WindowSample(NamedTuple):
+    observed: float
+    weight: float
+    incidence: float
+    valid_count: int
+    total_count: int
+    modal_component: int
+    component_unconnected: bool
+    component_mixed: bool
+
+
+def _pair_component_provenance(
+    pair: xr.Dataset, valid: np.ndarray
+) -> dict[str, object]:
+    """Summarize 2-D pair connected_component labels over a valid mask when present."""
+    if "connected_component" in pair and pair["connected_component"].dims == ("y", "x"):
+        cc_arr = np.asarray(pair["connected_component"].values, dtype=np.int64)
+        return summarize_connected_components(cc_arr[valid])
+    return {}
+
+
 def _sample_window(
     phase: xr.DataArray,
     window: dict[str, slice],
@@ -181,14 +203,12 @@ def _sample_window(
     incidence: xr.DataArray | None,
     connected_component: xr.DataArray | None,
     aggregate: Callable[[np.ndarray], float],
-) -> tuple[float, float, float, int, int, int, bool, bool]:
+) -> _WindowSample:
     """Aggregate phase, weight, incidence, and component provenance on one window.
 
     A pixel is valid when its phase is finite, the support mask allows it, its
     weight (if any) is finite and positive, and its incidence (if any) is
-    finite. Returns observed phase, weight, incidence, valid count, total
-    count, modal connected component (-1 when unavailable), unconnected flag,
-    and mixed-component flag.
+    finite.
     """
     phase_win = np.asarray(phase.isel(window).values, dtype=np.float64)
     valid = np.isfinite(phase_win)
@@ -207,7 +227,7 @@ def _sample_window(
 
     n_valid, n_total = int(np.sum(valid)), int(phase_win.size)
     if n_valid == 0:
-        return np.nan, np.nan, np.nan, n_valid, n_total, -1, False, False
+        return _WindowSample(np.nan, np.nan, np.nan, n_valid, n_total, -1, False, False)
     observed = float(aggregate(phase_win[valid]))
     weight_value = float(aggregate(weight_win[valid]))
     incidence_value = (
@@ -218,15 +238,15 @@ def _sample_window(
         modal_cc, cc_unconnected, cc_mixed = _modal_connected_component(cc_win[valid])
     else:
         modal_cc, cc_unconnected, cc_mixed = -1, False, False
-    return (
-        observed,
-        weight_value,
-        incidence_value,
-        n_valid,
-        n_total,
-        modal_cc,
-        cc_unconnected,
-        cc_mixed,
+    return _WindowSample(
+        observed=observed,
+        weight=weight_value,
+        incidence=incidence_value,
+        valid_count=n_valid,
+        total_count=n_total,
+        modal_component=modal_cc,
+        component_unconnected=cc_unconnected,
+        component_mixed=cc_mixed,
     )
 
 
@@ -286,7 +306,8 @@ def extract_station_contributors(
     weight = pair.get(weight_variable) if weight_variable else None
     incidence = pair.get(incidence_variable) if incidence_variable else None
     if incidence is not None:
-        require_radian_units(incidence, incidence_variable or "incidence_angle")
+        assert incidence_variable is not None
+        require_radian_units(incidence, incidence_variable)
     connected_component = (
         pair.get(connected_component_variable) if connected_component_variable else None
     )
@@ -330,16 +351,7 @@ def extract_station_contributors(
             "y": slice(max(0, iy - half), min(coord_y.size, iy + half + 1)),
             "x": slice(max(0, ix - half), min(coord_x.size, ix + half + 1)),
         }
-        (
-            obs_out[idx],
-            wt_out[idx],
-            inc_out[idx],
-            valid_counts[idx],
-            total_counts[idx],
-            cc_out[idx],
-            cc_unconnected_out[idx],
-            cc_mixed_out[idx],
-        ) = _sample_window(
+        sample = _sample_window(
             phase,
             window,
             support_mask=support_mask,
@@ -348,7 +360,15 @@ def extract_station_contributors(
             connected_component=connected_component,
             aggregate=aggregate,
         )
-        reasons.append("eligible" if valid_counts[idx] else "no_valid_window_pixels")
+        obs_out[idx] = sample.observed
+        wt_out[idx] = sample.weight
+        inc_out[idx] = sample.incidence
+        valid_counts[idx] = sample.valid_count
+        total_counts[idx] = sample.total_count
+        cc_out[idx] = sample.modal_component
+        cc_unconnected_out[idx] = sample.component_unconnected
+        cc_mixed_out[idx] = sample.component_mixed
+        reasons.append("eligible" if sample.valid_count else "no_valid_window_pixels")
 
     with np.errstate(divide="ignore", invalid="ignore"):
         valid_frac = np.where(
@@ -514,11 +534,10 @@ def reference_to_snow_free_mask(
     phase_arr = np.asarray(phase.values, dtype=np.float64)
     mask_arr = np.asarray(snow_free_mask.values, dtype=bool)
     valid = mask_arr & np.isfinite(phase_arr)
+    wt_arr: np.ndarray | None = None
     if weights is not None:
         wt_arr = np.asarray(weights.values, dtype=np.float64)
         valid &= np.isfinite(wt_arr) & (wt_arr > 0.0)
-    else:
-        wt_arr = np.ones_like(phase_arr, dtype=np.float64)
     n_valid = int(np.sum(valid))
 
     # Expected dry-snow phase is zero over snow-free ground, so residual = phase
@@ -526,18 +545,18 @@ def reference_to_snow_free_mask(
         offset, total_weight = np.nan, 0.0
         status = "UNSUPPORTED_INSUFFICIENT_SNOW_FREE_PIXELS"
     else:
-        offset = aggregate_offset(phase_arr[valid], wt_arr[valid], method)
+        valid_weights = (
+            wt_arr[valid] if wt_arr is not None else np.ones(n_valid, dtype=np.float64)
+        )
+        offset = aggregate_offset(phase_arr[valid], valid_weights, method)
         total_weight = (
-            float(np.sum(wt_arr[valid]))
+            float(np.sum(valid_weights))
             if method == COHERENCE_WEIGHTED_METHOD
             else float(n_valid)
         )
         status = "SUPPORTED_SNOW_FREE_MASK"
 
-    extra_attrs: dict[str, object] | None = None
-    if "connected_component" in pair and pair["connected_component"].dims == ("y", "x"):
-        cc_arr = np.asarray(pair["connected_component"].values, dtype=np.int64)
-        extra_attrs = summarize_connected_components(cc_arr[valid])
+    extra_attrs = _pair_component_provenance(pair, valid) or None
 
     estimate = offset_estimate(
         method=method,
@@ -557,6 +576,55 @@ def reference_to_snow_free_mask(
     result.attrs["snow_free_pixel_count"] = n_valid
     result.attrs["snow_free_min_pixels"] = min_pixels
     return result
+
+
+def _fit_weighted_ramp(
+    residual_valid: np.ndarray,
+    w_valid: np.ndarray,
+    w_sum: float,
+    centered: Mapping[str, np.ndarray],
+    term_names: tuple[str, ...],
+) -> tuple[np.ndarray, int, float, str]:
+    """Solve centered/scaled weighted least squares for linear ramp coefficients."""
+    n_terms = len(term_names)
+    if residual_valid.size < n_terms:
+        return (
+            np.full(n_terms, np.nan, dtype=np.float64),
+            0,
+            float("nan"),
+            "UNSUPPORTED_INSUFFICIENT_SAMPLES",
+        )
+    scales_list: list[float] = []
+    for term in term_names:
+        if term == "constant":
+            scales_list.append(1.0)
+        else:
+            w_std = float(
+                np.sqrt(
+                    np.sum(w_valid * (centered[term] ** 2), dtype=np.float64) / w_sum
+                )
+            )
+            scales_list.append(w_std if w_std > 0.0 else 1.0)
+    scales = np.asarray(scales_list, dtype=np.float64)
+    design = np.column_stack(
+        [centered[t] / s for t, s in zip(term_names, scales, strict=True)]
+    )
+    sqrt_w = np.sqrt(w_valid)
+    sol_scaled, _, rank_int, _ = np.linalg.lstsq(
+        design * sqrt_w[:, None], residual_valid * sqrt_w, rcond=None
+    )
+    rank = int(rank_int)
+    if rank < n_terms:
+        return (
+            np.full(n_terms, np.nan, dtype=np.float64),
+            rank,
+            float("nan"),
+            "UNSUPPORTED_RANK_DEFICIENT",
+        )
+    coeffs = sol_scaled / scales
+    err = residual_valid - design @ sol_scaled
+    rms = float(np.sqrt(np.sum(w_valid * (err**2), dtype=np.float64) / w_sum))
+    return coeffs, rank, rms, "SUPPORTED"
 
 
 def estimate_reference_ramp(
@@ -586,10 +654,7 @@ def estimate_reference_ramp(
         raise ValueError(
             f"terms must be a non-empty subset of {sorted(_RAMP_ALLOWED_TERMS)}"
         )
-    require_yx(phase, phase_variable)
-    require_radian_units(phase, phase_variable)
-    require_canonical_phase(pair.attrs, "pair")
-    require_canonical_phase(phase.attrs, phase_variable)
+    phase = require_canonical_yx_phase(pair, phase_variable)
     if "z" in term_names:
         if dem is None:
             raise ValueError("ramp term 'z' requires an aligned 2-D dem DataArray")
@@ -616,14 +681,12 @@ def estimate_reference_ramp(
     z_arr = np.asarray(dem.values, dtype=np.float64) if "z" in term_names else None
     if z_arr is not None:
         valid &= np.isfinite(z_arr)
+    w_arr: np.ndarray | None = None
     if weights is not None:
         w_arr = np.asarray(weights.values, dtype=np.float64)
         valid &= np.isfinite(w_arr) & (w_arr > 0.0)
-    else:
-        w_arr = np.ones_like(phase_arr, dtype=np.float64)
 
     n_valid = int(np.sum(valid))
-    n_terms = len(term_names)
     coord_y = np.asarray(phase.coords["y"].values, dtype=np.float64)
     coord_x = np.asarray(phase.coords["x"].values, dtype=np.float64)
     yy, xx = np.meshgrid(coord_y, coord_x, indexing="ij")
@@ -631,68 +694,38 @@ def estimate_reference_ramp(
     # Center on the weighted valid-pixel centroid so the constant term is
     # orthogonal to centered linear coordinates in the weighted inner product.
     if n_valid > 0:
-        w_valid = w_arr[valid]
+        w_valid = (
+            w_arr[valid] if w_arr is not None else np.ones(n_valid, dtype=np.float64)
+        )
         w_sum = float(np.sum(w_valid, dtype=np.float64))
-        x0 = float(np.sum(w_valid * xx[valid], dtype=np.float64) / w_sum)
-        y0 = float(np.sum(w_valid * yy[valid], dtype=np.float64) / w_sum)
+        x_valid = xx[valid]
+        y_valid = yy[valid]
+        x0 = float(np.sum(w_valid * x_valid, dtype=np.float64) / w_sum)
+        y0 = float(np.sum(w_valid * y_valid, dtype=np.float64) / w_sum)
+        z_valid = z_arr[valid] if z_arr is not None else None
         z0 = (
-            float(np.sum(w_valid * z_arr[valid], dtype=np.float64) / w_sum)
-            if z_arr is not None
+            float(np.sum(w_valid * z_valid, dtype=np.float64) / w_sum)
+            if z_valid is not None
             else 0.0
         )
+        centered = {
+            "constant": np.ones(n_valid, dtype=np.float64),
+            "x": x_valid - x0,
+            "y": y_valid - y0,
+        }
+        if z_valid is not None:
+            centered["z"] = z_valid - z0
     else:
         w_valid = np.empty(0, dtype=np.float64)
         w_sum = 0.0
         x0 = float(np.mean(coord_x))
         y0 = float(np.mean(coord_y))
         z0 = 0.0
+        centered = {}
 
-    if n_valid < n_terms:
-        coeffs = np.full(n_terms, np.nan, dtype=np.float64)
-        rank = 0
-        rms = float("nan")
-        status = "UNSUPPORTED_INSUFFICIENT_SAMPLES"
-    else:
-        # Centered sample of each term, scaled by weighted spread (constant keeps 1)
-        centered = {
-            "constant": np.ones(n_valid, dtype=np.float64),
-            "x": xx[valid] - x0,
-            "y": yy[valid] - y0,
-        }
-        if z_arr is not None:
-            centered["z"] = z_arr[valid] - z0
-        scales_list: list[float] = []
-        for term in term_names:
-            if term == "constant":
-                scales_list.append(1.0)
-            else:
-                w_std = float(
-                    np.sqrt(
-                        np.sum(w_valid * (centered[term] ** 2), dtype=np.float64)
-                        / w_sum
-                    )
-                )
-                scales_list.append(w_std if w_std > 0.0 else 1.0)
-        scales = np.asarray(scales_list, dtype=np.float64)
-        design = np.column_stack(
-            [centered[t] / s for t, s in zip(term_names, scales, strict=True)]
-        )
-        # Weighted least squares: scale rows by sqrt(weight)
-        sqrt_w = np.sqrt(w_valid)
-        sol_scaled, _, rank_int, _ = np.linalg.lstsq(
-            design * sqrt_w[:, None], residual_arr[valid] * sqrt_w, rcond=None
-        )
-        rank = int(rank_int)
-        if rank < n_terms:
-            coeffs = np.full(n_terms, np.nan, dtype=np.float64)
-            rms = float("nan")
-            status = "UNSUPPORTED_RANK_DEFICIENT"
-        else:
-            coeffs = sol_scaled / scales
-            fitted = design @ sol_scaled
-            err = residual_arr[valid] - fitted
-            rms = float(np.sqrt(np.sum(w_valid * (err**2), dtype=np.float64) / w_sum))
-            status = "SUPPORTED"
+    coeffs, rank, rms, status = _fit_weighted_ramp(
+        residual_arr[valid], w_valid, w_sum, centered, term_names
+    )
 
     attrs: dict[str, object] = {
         "ramp_terms": json.dumps(list(term_names)),
@@ -703,10 +736,8 @@ def estimate_reference_ramp(
         "ramp_weighted": weights is not None,
         "phase_difference_definition": PHASE_DEFINITION,
         "reference_method": "linear_ramp",
+        **_pair_component_provenance(pair, valid),
     }
-    if "connected_component" in pair and pair["connected_component"].dims == ("y", "x"):
-        cc_arr = np.asarray(pair["connected_component"].values, dtype=np.int64)
-        attrs.update(summarize_connected_components(cc_arr[valid]))
 
     return xr.Dataset(
         {
@@ -816,15 +847,7 @@ def apply_reference_ramp(
             "meaning": "linear ramp reference is supported for this pair",
         },
     )
-    component_provenance = {
-        key: ramp_estimate.attrs[key]
-        for key in (
-            "reference_component_ids",
-            "reference_includes_unconnected_component",
-            "reference_spans_multiple_components",
-        )
-        if key in ramp_estimate.attrs
-    }
+    component_provenance = extract_component_provenance(ramp_estimate.attrs)
     result.attrs = {
         **pair.attrs,
         "phase_reference_method": "linear_ramp",

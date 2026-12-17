@@ -116,7 +116,6 @@ print(f"Pairwise ΔSWE: {dswe.item():.3f} m")
 ```python
 from snowin import (
     apply_phase_corrections,
-    build_support_dataset,
     compose_support_mask,
     compute_leinss_dswe,
     reference_phase,
@@ -150,12 +149,8 @@ with open_gunw("product.h5", chunks=None, include_optional_support=True) as pair
     # )
 
     # 4. Compose named support layers explicitly (no hidden quality masking)
-    support = build_support_dataset(
-        geometry_valid=pair.geometry_valid,
-        land_valid=pair.land_valid,
-    )
     pairwise_supported = compose_support_mask(
-        support, ["geometry_valid", "land_valid"], name="pairwise_supported"
+        pair, ["geometry_valid", "land_valid"], name="pairwise_supported"
     )
 
     # 5. Calibrate the phase datum (station contributors, snow-free mask, ramp, or manual offset)
@@ -176,11 +171,12 @@ For multi-pair time series, pass a contiguous chronological sequence of pairwise
 
 | Module | Key functions | Purpose |
 | --- | --- | --- |
-| `snowin.io` | `open_gunw`, `add_gunw_incidence`, `compute_gunw_incidence`, `compute_local_incidence`, `interpolate_radar_grid_to_dem`, `decode_gunw_wrs_mask` | NISAR GUNW ingestion (with `solid_earth_tide` and opt-in `land_valid` / `connected_component_valid`), ENU terrain-local incidence & active layover masking, WRS subswath validity |
+| `snowin.io` | `open_gunw`, `add_gunw_incidence`, `compute_gunw_incidence`, `compute_local_incidence`, `interpolate_radar_grid_to_dem`, `decode_gunw_wrs_mask`, `normalize_gunw_pair` | NISAR GUNW ingestion (with `solid_earth_tide` and opt-in `land_valid` / `connected_component_valid`), ENU terrain-local incidence & active layover masking, WRS subswath validity |
+| `snowin.pair_builder` | `normalize_gunw_pair` | Schema-0.2 pair `Dataset` builder and explicit source-phase sign normalization (re-exported in `snowin.io`) |
 | `snowin.corrections` | `apply_phase_corrections` | Explicit, auditable tropospheric (DEM-interpolated), solid-Earth-tide, and ionospheric phase-screen operations |
-| `snowin.reference` | `reference_phase`, `extract_station_contributors`, `reference_to_snow_free_mask`, `estimate_reference_offset`, `apply_reference_offset`, `estimate_reference_ramp`, `apply_reference_ramp` | Composable phase-datum calibration via stations, snow-free masks, centroid-centered weighted ramps, or manual offsets with connected-component provenance |
+| `snowin.phase_reference` | `reference_phase`, `extract_station_contributors`, `reference_to_snow_free_mask`, `estimate_reference_offset`, `apply_reference_offset`, `estimate_reference_ramp`, `apply_reference_ramp` | Composable phase-datum calibration via stations, snow-free masks, centroid-centered weighted ramps, or manual offsets with connected-component provenance |
 | `snowin.snow` | `compute_*_dswe`, `compute_*_phase` | Inverse (phase → ΔSWE) and forward (ΔSWE → phase) dry-snow models |
-| `snowin.quality` | `build_support_dataset`, `compose_support_mask`, `summarize_support` | Named support/validity layers without hidden masking |
+| `snowin.support` | `build_support_dataset`, `compose_support_mask`, `summarize_support` | Named support/validity layers without hidden masking |
 | `snowin.temporal` | `accumulate_dswe` | Strict chronological ΔSWE accumulation across contiguous InSAR pairs with path-support propagation |
 
 ### Dry-snow retrieval methods

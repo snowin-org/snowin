@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from importlib import import_module
 from numbers import Real
 from typing import Any
@@ -14,6 +14,31 @@ import numpy as np
 import xarray as xr
 
 from ._precision import SCIENCE_FLOAT_DTYPE
+
+RADIAN_UNITS = frozenset({"rad", "radian", "radians"})
+METRE_UNITS = frozenset({"m", "meter", "meters", "metre", "metres"})
+
+
+def decode_scalar_value(value: Any) -> Any:
+    """Decode common NumPy/HDF5 scalar and string-array values to Python types."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, np.bytes_):
+        return value.tobytes().decode("utf-8", errors="replace")
+    if isinstance(value, np.ndarray):
+        if value.shape == ():
+            return decode_scalar_value(value.item())
+        if value.dtype.kind in {"S", "U"}:
+            flat = value.flatten()
+            if flat.size == 1:
+                return decode_scalar_value(flat[0])
+            return [decode_scalar_value(v) for v in flat]
+        return value.tolist()
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        return float(value)
+    return value
 
 
 def validate_finite_scalar(name: str, value: object) -> float:
@@ -148,19 +173,29 @@ def synthesize_crs_wkt(epsg_code: int) -> str | None:
         return None
 
 
-def resolve_epsg_code(spatial_ref: xr.DataArray | None) -> int | None:
-    """Resolve an integer EPSG code from spatial_ref attrs when available."""
+def parse_positive_epsg(value: object) -> int | None:
+    """Return a positive integer EPSG code if ``value`` represents one cleanly."""
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        code = int(value)
+        if float(value) == code and code > 0:
+            return code
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None
+
+
+def resolve_epsg_code(
+    spatial_ref: xr.DataArray | Mapping[str, Any] | None,
+) -> int | None:
+    """Resolve an integer EPSG code from a spatial_ref DataArray or attrs mapping."""
     if spatial_ref is None:
         return None
-    attrs = spatial_ref.attrs
-    raw_epsg = attrs.get("epsg_code")
-    if raw_epsg is not None and not isinstance(raw_epsg, (bool, np.bool_)):
-        try:
-            code = int(raw_epsg)
-            if float(raw_epsg) == code and code > 0:
-                return code
-        except (TypeError, ValueError, OverflowError):
-            pass
+    attrs = spatial_ref if isinstance(spatial_ref, Mapping) else spatial_ref.attrs
+    code = parse_positive_epsg(attrs.get("epsg_code"))
+    if code is not None:
+        return code
     crs_cls = _crs_class()
     for key in ("crs_wkt", "spatial_ref"):
         raw_crs = attrs.get(key)
@@ -181,7 +216,8 @@ def resolve_epsg_code(spatial_ref: xr.DataArray | None) -> int | None:
     return None
 
 
-def _extract_spatial_ref(obj: xr.DataArray | xr.Dataset) -> xr.DataArray | None:
+def extract_spatial_ref(obj: xr.DataArray | xr.Dataset) -> xr.DataArray | None:
+    """Return the ``spatial_ref`` coordinate or variable when present."""
     if isinstance(obj, xr.Dataset):
         return obj.coords.get("spatial_ref", obj.data_vars.get("spatial_ref"))
     return obj.coords.get("spatial_ref")
@@ -194,8 +230,8 @@ def validate_matching_spatial_ref(
     label: str,
 ) -> None:
     """Verify CRS agreement when both inputs carry spatial_ref metadata."""
-    ref_sr = _extract_spatial_ref(reference)
-    cand_sr = _extract_spatial_ref(candidate)
+    ref_sr = extract_spatial_ref(reference)
+    cand_sr = extract_spatial_ref(candidate)
     if ref_sr is None or cand_sr is None:
         return
     ref_epsg = resolve_epsg_code(ref_sr)
@@ -223,6 +259,31 @@ def validate_matching_spatial_ref(
             except Exception:
                 pass
         raise ValueError(f"{label} spatial_ref CRS metadata does not match")
+
+
+def validate_aligned_dataarrays(
+    reference: xr.DataArray,
+    candidate: xr.DataArray,
+    *,
+    label: str,
+    dims_message: str | None = None,
+    coord_meta_template: str = "{label} coordinate metadata differs for {dim!r}",
+    coord_diff_template: str = "{label} coordinates differ for {dim!r}",
+) -> None:
+    """Verify identical dims, sizes, coordinates, and CRS between two DataArrays."""
+    if candidate.dims != reference.dims or candidate.sizes != reference.sizes:
+        raise ValueError(
+            dims_message or f"{label} dimensions/sizes do not match the reference grid"
+        )
+    for dim in reference.dims:
+        ref_coord = reference.coords.get(dim)
+        cand_coord = candidate.coords.get(dim)
+        if ref_coord is None or cand_coord is None:
+            if ref_coord is not None or cand_coord is not None:
+                raise ValueError(coord_meta_template.format(label=label, dim=dim))
+        elif not ref_coord.equals(cand_coord):
+            raise ValueError(coord_diff_template.format(label=label, dim=dim))
+    validate_matching_spatial_ref(reference, candidate, label=label)
 
 
 def _noop_close() -> None:

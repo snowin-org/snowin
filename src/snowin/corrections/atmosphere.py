@@ -11,8 +11,9 @@ import numpy as np
 import xarray as xr
 
 from .._phase_contract import PHASE_DEFINITION, require_canonical_phase
-from .._precision import as_science_float
 from .._validation import (
+    RADIAN_UNITS,
+    extract_spatial_ref,
     preserve_close_callback,
     resolve_epsg_code,
     validate_matching_spatial_ref,
@@ -30,8 +31,79 @@ from ..io.geometry import (
 )
 
 CorrectionOperation = Literal["subtract", "add"]
-_VALID_PHASE_UNITS = {"rad", "radian", "radians"}
 _VALID_OPERATIONS = {"subtract", "add"}
+
+
+def _is_aligned_yx(candidate: xr.DataArray, phase: xr.DataArray) -> bool:
+    return (
+        candidate.dims == ("y", "x")
+        and candidate.sizes == phase.sizes
+        and np.array_equal(candidate.coords["y"].data, phase.coords["y"].data)
+        and np.array_equal(candidate.coords["x"].data, phase.coords["x"].data)
+    )
+
+
+def _require_radian_units(layer: xr.DataArray, label: str) -> None:
+    units = layer.attrs.get("units")
+    if units not in RADIAN_UNITS:
+        raise ValueError(f"{label} must declare radian units; got {units!r}")
+
+
+def _prepare_dem_for_pair(
+    pair: xr.Dataset,
+    phase: xr.DataArray,
+    dem: xr.DataArray | str | Path,
+    *,
+    dem_source: DEMSource,
+    vertical_correction_m: xr.DataArray | str | Path | None,
+) -> tuple[xr.DataArray, xr.DataArray | str | Path | None, int | None]:
+    """Validate/align a DEM and cache path-based vertical correction for a pair."""
+    pair_epsg = resolve_epsg_code(extract_spatial_ref(pair))
+    if isinstance(dem, xr.DataArray) and _is_aligned_yx(dem, phase):
+        _validate_dem_array_metadata(dem, dem_source)
+        validate_matching_spatial_ref(pair, dem, label="DEM")
+        declared_epsg = dem.attrs.get("epsg_code")
+        if (
+            pair_epsg is not None
+            and declared_epsg is not None
+            and _integer_epsg_code(declared_epsg) != pair_epsg
+        ):
+            raise ValueError(
+                "DEM DataArray epsg_code conflicts with pair spatial_ref "
+                "epsg_code; reproject the DEM before phase corrections"
+            )
+        prepared_dem = dem
+    else:
+        if pair_epsg is None:
+            raise ValueError(
+                "pair spatial_ref must provide epsg_code to align a "
+                "non-aligned or file-based DEM"
+            )
+        prepared_dem = _open_dem(
+            dem,
+            x=np.asarray(phase.coords["x"].data),
+            y=np.asarray(phase.coords["y"].data),
+            epsg_code=int(pair_epsg),
+            dem_source=dem_source,
+        )
+
+    prepared_vertical = vertical_correction_m
+    if (
+        isinstance(prepared_vertical, (str, Path))
+        and _DEM_SOURCE_METADATA[dem_source]["height_reference"] != "ellipsoidal"
+    ):
+        # Cache path-based geoid reprojection across multiple 3-D screens.
+        dem_epsg = prepared_dem.attrs.get("epsg_code")
+        corr_epsg = pair_epsg or (
+            _integer_epsg_code(dem_epsg) if dem_epsg is not None else None
+        )
+        prepared_vertical = _open_vertical_correction(
+            prepared_vertical,
+            x=np.asarray(prepared_dem.coords["x"].data),
+            y=np.asarray(prepared_dem.coords["y"].data),
+            epsg_code=corr_epsg,
+        )
+    return prepared_dem, prepared_vertical, pair_epsg
 
 
 def apply_phase_corrections(
@@ -94,11 +166,7 @@ def apply_phase_corrections(
         raise ValueError(
             f"{phase_variable!r} must use dimensions ('y', 'x'); got {phase.dims!r}"
         )
-    phase_units = phase.attrs.get("units")
-    if phase_units not in _VALID_PHASE_UNITS:
-        raise ValueError(
-            f"{phase_variable!r} must declare radian units; got {phase_units!r}"
-        )
+    _require_radian_units(phase, f"{phase_variable!r}")
     require_canonical_phase(pair.attrs, "pair")
     require_canonical_phase(phase.attrs, phase_variable)
 
@@ -117,19 +185,11 @@ def apply_phase_corrections(
 
     for name in layer_names:
         layer = pair[name]
-        layer_units = layer.attrs.get("units")
-        if layer_units not in _VALID_PHASE_UNITS:
-            raise ValueError(
-                f"correction layer {name!r} must declare radian units; "
-                f"got {layer_units!r}"
-            )
+        _require_radian_units(layer, f"correction layer {name!r}")
         if "phase_difference_definition" in layer.attrs:
             require_canonical_phase(layer.attrs, f"correction layer {name!r}")
         if layer.dims == ("y", "x"):
-            if layer.sizes != phase.sizes or not (
-                np.array_equal(layer.coords["y"].data, phase.coords["y"].data)
-                and np.array_equal(layer.coords["x"].data, phase.coords["x"].data)
-            ):
+            if not _is_aligned_yx(layer, phase):
                 raise ValueError(
                     f"correction layer {name!r} is not aligned with {phase_variable!r}"
                 )
@@ -151,59 +211,15 @@ def apply_phase_corrections(
                     f"radar-grid correction layer {name!r} requires a prepared DEM"
                 )
             if prepared_dem is None:
-                spatial_ref_var = pair.coords.get(
-                    "spatial_ref", pair.data_vars.get("spatial_ref")
-                )
-                pair_epsg = resolve_epsg_code(spatial_ref_var)
-                if isinstance(dem, xr.DataArray) and (
-                    dem.dims == ("y", "x")
-                    and dem.sizes == phase.sizes
-                    and np.array_equal(dem.coords["y"].data, phase.coords["y"].data)
-                    and np.array_equal(dem.coords["x"].data, phase.coords["x"].data)
-                ):
-                    _validate_dem_array_metadata(dem, dem_source)
-                    validate_matching_spatial_ref(pair, dem, label="DEM")
-                    declared_epsg = dem.attrs.get("epsg_code")
-                    if (
-                        pair_epsg is not None
-                        and declared_epsg is not None
-                        and _integer_epsg_code(declared_epsg) != pair_epsg
-                    ):
-                        raise ValueError(
-                            "DEM DataArray epsg_code conflicts with pair spatial_ref "
-                            "epsg_code; reproject the DEM before phase corrections"
-                        )
-                    prepared_dem = dem
-                else:
-                    if pair_epsg is None:
-                        raise ValueError(
-                            "pair spatial_ref must provide epsg_code to align a "
-                            "non-aligned or file-based DEM"
-                        )
-                    prepared_dem = _open_dem(
+                prepared_dem, prepared_vertical_correction, pair_epsg = (
+                    _prepare_dem_for_pair(
+                        pair,
+                        phase,
                         dem,
-                        x=np.asarray(phase.coords["x"].data),
-                        y=np.asarray(phase.coords["y"].data),
-                        epsg_code=int(pair_epsg),
                         dem_source=dem_source,
+                        vertical_correction_m=vertical_correction_m,
                     )
-                if (
-                    isinstance(prepared_vertical_correction, (str, Path))
-                    and _DEM_SOURCE_METADATA[dem_source]["height_reference"]
-                    != "ellipsoidal"
-                ):
-                    # Cache path-based geoid reprojection across multiple 3-D screens.
-                    prepared_vertical_correction = _open_vertical_correction(
-                        prepared_vertical_correction,
-                        x=np.asarray(prepared_dem.coords["x"].data),
-                        y=np.asarray(prepared_dem.coords["y"].data),
-                        epsg_code=pair_epsg
-                        or (
-                            _integer_epsg_code(prepared_dem.attrs["epsg_code"])
-                            if prepared_dem.attrs.get("epsg_code") is not None
-                            else None
-                        ),
-                    )
+                )
             aligned_layer = validate_value_range(
                 interpolate_radar_grid_to_dem(
                     layer,
@@ -227,12 +243,11 @@ def apply_phase_corrections(
             )
 
         op = operations[name]
-        if op == "subtract":
-            corrected = as_science_float(corrected - aligned_layer)
-        else:
-            corrected = as_science_float(corrected + aligned_layer)
+        updated = (
+            corrected - aligned_layer if op == "subtract" else corrected + aligned_layer
+        )
         corrected = validate_value_range(
-            corrected,
+            updated,
             name=output_variable,
             message=f"{output_variable!r} values must be finite or NaN",
         )
@@ -245,30 +260,32 @@ def apply_phase_corrections(
             }
         )
 
+    layers_json = json.dumps(list(layer_names))
+    history_json = json.dumps(history, sort_keys=True)
     corrected = corrected.rename(output_variable)
-    corrected.attrs = dict(phase.attrs)
-    corrected.attrs.update(
-        {
-            "units": "rad",
-            "phase_difference_definition": PHASE_DEFINITION,
-            "source_phase_variable": phase_variable,
-            "correction_layers_applied": True,
-            "correction_layers": json.dumps(list(layer_names)),
-            "correction_operations": json.dumps(
-                {name: operations[name] for name in layer_names}, sort_keys=True
-            ),
-            "correction_history": json.dumps(history, sort_keys=True),
-        }
-    )
+    corrected.attrs = {
+        **phase.attrs,
+        "units": "rad",
+        "phase_difference_definition": PHASE_DEFINITION,
+        "source_phase_variable": phase_variable,
+        "correction_layers_applied": True,
+        "correction_layers": layers_json,
+        "correction_operations": json.dumps(
+            {name: operations[name] for name in layer_names}, sort_keys=True
+        ),
+        "correction_history": history_json,
+    }
 
     result = pair.copy(deep=False)
     result[output_variable] = corrected
     for store_name, store_layer in interpolated_store.items():
         result[store_name] = store_layer
-    result.attrs = dict(pair.attrs)
-    result.attrs["correction_layers_applied"] = True
-    result.attrs["correction_layers"] = json.dumps(list(layer_names))
-    result.attrs["correction_history"] = json.dumps(history, sort_keys=True)
+    result.attrs = {
+        **pair.attrs,
+        "correction_layers_applied": True,
+        "correction_layers": layers_json,
+        "correction_history": history_json,
+    }
     return preserve_close_callback(pair, result)
 
 

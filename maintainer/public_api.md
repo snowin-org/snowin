@@ -41,14 +41,17 @@ The complete supported module exports are:
   `read_gunw_wavelength_m`, `compute_gunw_incidence`, `add_gunw_incidence`,
   `attach_incidence`, `decode_gunw_wrs_mask`, `compute_local_incidence`,
   `interpolate_radar_grid_to_dem`.
+- `snowin.pair_builder`: `NISAR_GUNW_PHASE_TRANSFORM`,
+  `NISAR_GUNW_SOURCE_PHASE_DEFINITION`, `normalize_gunw_pair` (re-exported in
+  `snowin.io`).
 - `snowin.corrections`: `CorrectionOperation`, `apply_phase_corrections`.
-- `snowin.reference`: `estimate_reference_offset`, `apply_reference_offset`,
+- `snowin.phase_reference`: `estimate_reference_offset`, `apply_reference_offset`,
   `reference_phase`, `extract_station_contributors`,
   `reference_to_snow_free_mask`, `estimate_reference_ramp`,
   `apply_reference_ramp`, `REFERENCE_CONTRIBUTOR_DIM`, `REFERENCE_METHODS`,
   `MANUAL_OFFSET_METHOD`, `SINGLE_STATION_METHOD`, `MEAN_OFFSET_METHOD`,
   `MEDIAN_OFFSET_METHOD`, `COHERENCE_WEIGHTED_METHOD`.
-- `snowin.quality`: `build_support_dataset`, `compose_support_mask`,
+- `snowin.support`: `build_support_dataset`, `compose_support_mask`,
   `summarize_support`, `SUPPORT_CATEGORIES`.
 - `snowin.temporal`: `accumulate_dswe`.
 

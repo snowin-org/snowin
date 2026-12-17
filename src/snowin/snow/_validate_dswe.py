@@ -11,13 +11,13 @@ import xarray as xr
 from .._phase_contract import DSWE_DEFINITION, require_canonical_phase
 from .._precision import SCIENCE_FLOAT_DTYPE
 from .._validation import (
-    validate_matching_spatial_ref,
+    METRE_UNITS,
+    RADIAN_UNITS,
+    validate_aligned_dataarrays,
     validate_positive_scalar,
     validate_value_range,
 )
 
-_VALID_ANGLE_UNITS = {"rad", "radian", "radians"}
-_VALID_DSWE_UNITS = {"m", "meter", "meters", "metre", "metres"}
 _VALID_INCIDENCE_REFERENCES = {"ellipsoid", "local"}
 _VALID_DENSITY_UNITS = {"kg m-3", "kg/m3", "kg/m^3", "kg m^-3"}
 
@@ -33,7 +33,7 @@ def _require_data_array(name: str, value: object) -> xr.DataArray:
 
 def _require_radians(name: str, value: xr.DataArray) -> None:
     units = value.attrs.get("units")
-    if units not in _VALID_ANGLE_UNITS:
+    if units not in RADIAN_UNITS:
         if units is None:
             detail = "units metadata is missing"
         else:
@@ -55,7 +55,7 @@ def _require_incidence_reference(incidence_angle: xr.DataArray) -> str:
 
 def _require_dswe_metadata(dswe: xr.DataArray) -> None:
     units = dswe.attrs.get("units")
-    if units not in _VALID_DSWE_UNITS:
+    if units not in METRE_UNITS:
         raise ValueError(f"dswe must declare units in metres; got {units!r}")
     definition = dswe.attrs.get("dswe_difference_definition")
     if definition != DSWE_DEFINITION:
@@ -67,24 +67,17 @@ def _require_dswe_metadata(dswe: xr.DataArray) -> None:
 
 def _validate_alignment(source: xr.DataArray, other: xr.DataArray) -> None:
     # Messages say phase/incidence_angle for every input pair, as before.
-    if source.dims != other.dims or source.sizes != other.sizes:
-        raise ValueError(
+    validate_aligned_dataarrays(
+        source,
+        other,
+        label="phase and incidence_angle",
+        dims_message=(
             "phase and incidence_angle must have identical dimensions and sizes; "
             "align or resample them at an adapter boundary"
-        )
-    for dim in source.dims:
-        source_coord = source.coords.get(dim)
-        other_coord = other.coords.get(dim)
-        if source_coord is None or other_coord is None:
-            if source_coord is not None or other_coord is not None:
-                raise ValueError(
-                    f"phase and incidence_angle have mismatched coordinate metadata for {dim!r}"
-                )
-        elif not source_coord.equals(other_coord):
-            raise ValueError(
-                f"phase and incidence_angle coordinates differ for dimension {dim!r}"
-            )
-    validate_matching_spatial_ref(source, other, label="phase and incidence_angle")
+        ),
+        coord_meta_template="{label} have mismatched coordinate metadata for {dim!r}",
+        coord_diff_template="{label} coordinates differ for dimension {dim!r}",
+    )
 
 
 def validate_inputs(
@@ -140,6 +133,13 @@ def validate_density(
             density = density.broadcast_like(like)
         else:
             _validate_alignment(like, density)
+        density = validate_value_range(
+            density,
+            name="snow_density_kg_m3",
+            lower_bound=0.0,
+            upper_exclusive=917.0,
+            message="snow_density_kg_m3 values must be in (0, 917); NaN is allowed",
+        )
     else:
         density_value = validate_positive_scalar(
             "snow_density_kg_m3", snow_density_kg_m3
@@ -155,13 +155,6 @@ def validate_density(
             raise ValueError("snow_density_kg_m3 values must be in (0, 917)")
         density = xr.full_like(like, density_value, dtype=SCIENCE_FLOAT_DTYPE)
 
-    density = validate_value_range(
-        density,
-        name="snow_density_kg_m3",
-        lower_bound=0.0,
-        upper_exclusive=917.0,
-        message="snow_density_kg_m3 values must be in (0, 917); NaN is allowed",
-    )
     density = density.copy(deep=False).rename("snow_density")
     density.attrs = {"units": "kg m-3"}
     return density

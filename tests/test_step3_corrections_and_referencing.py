@@ -17,7 +17,7 @@ from snowin import (
     reference_to_snow_free_mask,
 )
 from snowin.io import compute_local_incidence, interpolate_radar_grid_to_dem
-from snowin.reference import (
+from snowin.phase_reference import (
     COHERENCE_WEIGHTED_METHOD,
     MEAN_OFFSET_METHOD,
     MEDIAN_OFFSET_METHOD,
@@ -901,10 +901,10 @@ def test_ramp_centers_on_weighted_valid_centroid_computes_weighted_rms_and_check
 def test_reference_builder_metadata_and_export_hygiene(monkeypatch):
     import typing
 
-    import snowin.reference.phase as ref_phase
-    import snowin.reference.spatial as ref_spatial
+    import snowin.phase_reference.phase as ref_phase
+    import snowin.phase_reference.spatial as ref_spatial
     import snowin.snow as snow_mod
-    from snowin.reference import estimate_reference_offset
+    from snowin.phase_reference import estimate_reference_offset
     from snowin.snow import compute_guneriussen_dswe, compute_guneriussen_phase
 
     # Public typing exports & PEP 484 float compatibility for py.typed consumers
@@ -913,7 +913,7 @@ def test_reference_builder_metadata_and_export_hygiene(monkeypatch):
         hints = typing.get_type_hints(fn)
         assert hints["snow_density_kg_m3"] == (xr.DataArray | float)
 
-    # Internal builders remain excluded from snowin.reference.phase.__all__
+    # Internal builders remain excluded from snowin.phase_reference.phase.__all__
     assert "offset_estimate" not in ref_phase.__all__
     assert "aggregate_offset" not in ref_phase.__all__
     with pytest.raises(ValueError, match="unsupported reference aggregation method"):

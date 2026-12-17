@@ -18,7 +18,7 @@ from snowin.io import (
     open_gunw,
     read_gunw_wavelength_m,
 )
-from snowin.io.phase_normalization import _build_phase_normalized_dataset
+from snowin.pair_builder import _build_phase_normalized_dataset
 
 
 def _pair_inputs() -> tuple[xr.DataArray, xr.DataArray, xr.DataArray]:

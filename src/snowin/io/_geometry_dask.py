@@ -120,12 +120,11 @@ def _compute_enu_jacobian_points(
     ecef_y = prime_vertical * cos_lat * sin_lon
     ecef_z = prime_vertical * (1.0 - _WGS84_E2) * sin_lat
 
-    lon0 = lon[:n]
     lat0 = lat[:n]
-    slon0 = np.sin(lon0)
-    clon0 = np.cos(lon0)
-    slat0 = np.sin(lat0)
-    clat0 = np.cos(lat0)
+    slon0 = sin_lon[:n]
+    clon0 = cos_lon[:n]
+    slat0 = sin_lat[:n]
+    clat0 = cos_lat[:n]
     n0 = prime_vertical[:n]
     m0 = _WGS84_A_M * (1.0 - _WGS84_E2) / (denom_sq[:n] ** 1.5)
 
@@ -402,6 +401,31 @@ def _select_tuple_item(bundle: tuple[np.ndarray, ...], index: int) -> np.ndarray
     return bundle[index]
 
 
+def _require_dask_elevation(elevation, chunk_shape: tuple[int, int]):
+    """Import optional Dask and wrap/rechunk elevation as Float64."""
+    try:
+        import dask.array as da
+        from dask import delayed
+    except ImportError as exc:
+        raise ImportError(
+            "geometry_chunks requires optional Dask; install SnowIn with the "
+            "'dask' extra or omit geometry_chunks"
+        ) from exc
+
+    if isinstance(elevation, da.Array):
+        elev_dask = elevation.astype(np.float64).rechunk(chunk_shape)
+    else:
+        elev_dask = da.from_array(
+            np.asarray(elevation, dtype=np.float64), chunks=chunk_shape
+        )
+    return da, delayed, elev_dask
+
+
+def _concat_block_grid(da, rows: list[list]):
+    """Concatenate a 2-D nested list of Dask chunk arrays along columns then rows."""
+    return da.concatenate([da.concatenate(cols, axis=1) for cols in rows], axis=0)
+
+
 def _dask_incidence_outputs(
     elevation,
     x: np.ndarray,
@@ -421,21 +445,7 @@ def _dask_incidence_outputs(
     _require_scipy_interpolator(
         "Local-incidence geometry requires SnowIn's optional 'geometry' extra (scipy)"
     )
-    try:
-        import dask.array as da
-        from dask import delayed
-    except ImportError as exc:
-        raise ImportError(
-            "geometry_chunks requires optional Dask; install SnowIn with the "
-            "'dask' extra or omit geometry_chunks"
-        ) from exc
-
-    if isinstance(elevation, da.Array):
-        elev_dask = elevation.astype(np.float64).rechunk(chunk_shape)
-    else:
-        elev_dask = da.from_array(
-            np.asarray(elevation, dtype=np.float64), chunks=chunk_shape
-        )
+    da, delayed, elev_dask = _require_dask_elevation(elevation, chunk_shape)
 
     # boundary="none" preserves exact one-sided global boundary gradients while
     # exchanging a 1-cell halo across interior chunk boundaries.
@@ -502,18 +512,18 @@ def _dask_incidence_outputs(
                         dtype=SCIENCE_FLOAT_DTYPE,
                     )
                 )
-        inc_rows.append(da.concatenate(inc_cols, axis=1))
+        inc_rows.append(inc_cols)
         if include_terrain_geometry:
-            layover_rows.append(da.concatenate(layover_cols, axis=1))
-            slope_rows.append(da.concatenate(slope_cols, axis=1))
+            layover_rows.append(layover_cols)
+            slope_rows.append(slope_cols)
 
-    inc_dask = da.concatenate(inc_rows, axis=0)
+    inc_dask = _concat_block_grid(da, inc_rows)
     if not include_terrain_geometry:
         return inc_dask, None, None
     return (
         inc_dask,
-        da.concatenate(layover_rows, axis=0),
-        da.concatenate(slope_rows, axis=0),
+        _concat_block_grid(da, layover_rows),
+        _concat_block_grid(da, slope_rows),
     )
 
 
@@ -545,21 +555,7 @@ def _dask_scalar_3d_array(
     _require_scipy_interpolator(
         "Radar-grid interpolation requires SnowIn's optional 'geometry' extra (scipy)"
     )
-    try:
-        import dask.array as da
-        from dask import delayed
-    except ImportError as exc:
-        raise ImportError(
-            "geometry_chunks requires optional Dask; install SnowIn with the "
-            "'dask' extra or omit geometry_chunks"
-        ) from exc
-
-    if isinstance(elevation, da.Array):
-        elev_dask = elevation.astype(np.float64).rechunk(chunk_shape)
-    else:
-        elev_dask = da.from_array(
-            np.asarray(elevation, dtype=np.float64), chunks=chunk_shape
-        )
+    da, delayed, elev_dask = _require_dask_elevation(elevation, chunk_shape)
 
     interpolators = delayed(_build_los_interpolators)(
         sorted_height, sorted_y, sorted_x, (values,)
@@ -568,11 +564,11 @@ def _dask_scalar_3d_array(
     row_offsets = np.cumsum((0, *elev_dask.chunks[0]))
     col_offsets = np.cumsum((0, *elev_dask.chunks[1]))
 
-    row_arrays = []
+    rows = []
     for row_idx in range(len(elev_dask.chunks[0])):
         row_start = int(row_offsets[row_idx])
         row_end = int(row_offsets[row_idx + 1])
-        column_arrays = []
+        cols = []
         for col_idx in range(len(elev_dask.chunks[1])):
             col_start = int(col_offsets[col_idx])
             col_end = int(col_offsets[col_idx + 1])
@@ -582,12 +578,12 @@ def _dask_scalar_3d_array(
                 x[col_start:col_end],
                 interpolators,
             )
-            column_arrays.append(
+            cols.append(
                 da.from_delayed(
                     chunk,
                     shape=(row_end - row_start, col_end - col_start),
                     dtype=SCIENCE_FLOAT_DTYPE,
                 )
             )
-        row_arrays.append(da.concatenate(column_arrays, axis=1))
-    return da.concatenate(row_arrays, axis=0)
+        rows.append(cols)
+    return _concat_block_grid(da, rows)

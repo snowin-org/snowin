@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 import xarray as xr
 
-from .._precision import SCIENCE_FLOAT_DTYPE, as_science_float
-from .._validation import validate_matching_spatial_ref
+from ._precision import SCIENCE_FLOAT_DTYPE, as_science_float
+from ._validation import validate_aligned_dataarrays
 
 SUPPORT_CATEGORIES = (
     "product_valid",
@@ -23,13 +23,6 @@ SUPPORT_CATEGORIES = (
     "snow_state_supported",
     "coherence_valid",
 )
-
-
-def _scalar(value: xr.DataArray) -> float:
-    data = value.data
-    if hasattr(data, "compute"):
-        data = data.compute()
-    return float(np.asarray(data).item())
 
 
 def _validate_binary_support_block(
@@ -53,6 +46,8 @@ def _validate_layer(name: str, layer: xr.DataArray) -> xr.DataArray:
         raise TypeError(
             f"support layer {name!r} must contain boolean or numeric 0/1 values"
         )
+    if layer.dtype.kind == "b":
+        return layer
     data = layer.data
     if hasattr(data, "map_blocks"):
         checked_data = data.map_blocks(
@@ -62,38 +57,36 @@ def _validate_layer(name: str, layer: xr.DataArray) -> xr.DataArray:
         )
         checked = layer.copy(data=checked_data)
         return as_science_float(checked) if layer.dtype.kind == "f" else checked
-    if hasattr(data, "compute"):
-        values = np.asarray(data.compute())
-    else:
-        values = np.asarray(data)
+    values = np.asarray(data.compute() if hasattr(data, "compute") else data)
     _validate_binary_support_block(values, support_name=name)
     return as_science_float(layer) if layer.dtype.kind == "f" else layer
 
 
 def _support_boolean(layer: xr.DataArray) -> xr.DataArray:
     """Return supported=True while treating unknown samples as unsupported."""
+    if layer.dtype.kind == "b":
+        return layer
     return (np.isfinite(layer) & layer.fillna(False).astype(bool)).rename(layer.name)
 
 
-def _validate_alignment(
-    reference: xr.DataArray,
-    candidate: xr.DataArray,
-    *,
-    label: str,
-) -> None:
-    if candidate.dims != reference.dims or candidate.sizes != reference.sizes:
-        raise ValueError(f"{label} dimensions/sizes do not match the support grid")
-    for dimension in reference.dims:
-        reference_coord = reference.coords.get(dimension)
-        candidate_coord = candidate.coords.get(dimension)
-        if reference_coord is None or candidate_coord is None:
-            if reference_coord is not None or candidate_coord is not None:
-                raise ValueError(
-                    f"{label} coordinate metadata differs for {dimension!r}"
-                )
-        elif not reference_coord.equals(candidate_coord):
-            raise ValueError(f"{label} coordinates differ for {dimension!r}")
-    validate_matching_spatial_ref(reference, candidate, label=label)
+def _iter_validated_layers(
+    items: Iterable[tuple[str, xr.DataArray]], *, label_prefix: str
+) -> Iterator[tuple[str, xr.DataArray]]:
+    """Validate binary values and grid/CRS alignment across named support layers."""
+    reference: xr.DataArray | None = None
+    for name, raw_layer in items:
+        layer = _validate_layer(name, raw_layer)
+        if reference is None:
+            reference = layer
+        else:
+            label = f"{label_prefix} {name!r}"
+            validate_aligned_dataarrays(
+                reference,
+                layer,
+                label=label,
+                dims_message=f"{label} dimensions/sizes do not match the support grid",
+            )
+        yield name, layer
 
 
 def build_support_dataset(
@@ -116,9 +109,7 @@ def build_support_dataset(
     if not combined:
         raise ValueError("at least one named support layer is required")
 
-    reference: xr.DataArray | None = None
-    variables: dict[str, xr.DataArray] = {}
-    for name, layer in combined.items():
+    for name in combined:
         if not isinstance(name, str) or not name or name == "quality_mask":
             raise ValueError(
                 "support layers require non-empty names other than 'quality_mask'"
@@ -128,15 +119,13 @@ def build_support_dataset(
                 f"support category {name!r} is not in SUPPORT_CATEGORIES: "
                 f"{SUPPORT_CATEGORIES}"
             )
-        if reference is None:
-            checked_layer = _validate_layer(name, layer)
-            reference = checked_layer
-        else:
-            checked_layer = _validate_layer(name, layer)
-            _validate_alignment(
-                reference, checked_layer, label=f"support layer {name!r}"
-            )
-        variables[name] = checked_layer.rename(name)
+
+    variables = {
+        name: layer.rename(name)
+        for name, layer in _iter_validated_layers(
+            combined.items(), label_prefix="support layer"
+        )
+    }
     return xr.Dataset(
         variables,
         attrs={
@@ -168,20 +157,16 @@ def compose_support_mask(
     missing = [category for category in required_names if category not in support]
     if missing:
         raise ValueError(f"required support layers are missing: {missing}")
-    reference: xr.DataArray | None = None
+
     mask: xr.DataArray | None = None
-    for category in required_names:
-        layer = _validate_layer(category, support[category])
-        if reference is None:
-            reference = layer
-        else:
-            _validate_alignment(
-                reference, layer, label=f"support category {category!r}"
-            )
+    for _, layer in _iter_validated_layers(
+        ((category, support[category]) for category in required_names),
+        label_prefix="support category",
+    ):
         supported = _support_boolean(layer)
         mask = supported if mask is None else mask & supported
     assert mask is not None
-    mask = mask.rename(name)
+    mask = mask.copy(deep=False).rename(name)
     mask.attrs = {
         "meaning": "explicit conjunction of named support layers",
         "support_components": json.dumps(required_names),
@@ -216,19 +201,14 @@ def summarize_support(
     if missing:
         raise ValueError(f"support categories are missing: {missing}")
 
-    reference: xr.DataArray | None = None
     total_counts: list[int] = []
     known_exprs: list[xr.DataArray] = []
     supported_exprs: list[xr.DataArray] = []
     has_dask = False
-    for category in selected:
-        layer = _validate_layer(category, support[category])
-        if reference is None:
-            reference = layer
-        else:
-            _validate_alignment(
-                reference, layer, label=f"support category {category!r}"
-            )
+    for _, layer in _iter_validated_layers(
+        ((category, support[category]) for category in selected),
+        label_prefix="support category",
+    ):
         total_counts.append(int(layer.size))
         known_sum = np.isfinite(layer).sum()
         supported_sum = _support_boolean(layer).sum()
@@ -248,8 +228,10 @@ def summarize_support(
         known_counts = [int(np.asarray(val).item()) for val in computed[:n_cats]]
         supported_counts = [int(np.asarray(val).item()) for val in computed[n_cats:]]
     else:
-        known_counts = [int(_scalar(expr)) for expr in known_exprs]
-        supported_counts = [int(_scalar(expr)) for expr in supported_exprs]
+        known_counts = [int(np.asarray(expr.data).item()) for expr in known_exprs]
+        supported_counts = [
+            int(np.asarray(expr.data).item()) for expr in supported_exprs
+        ]
 
     total = np.asarray(total_counts, dtype=np.int64)
     known = np.asarray(known_counts, dtype=np.int64)

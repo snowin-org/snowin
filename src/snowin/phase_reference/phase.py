@@ -13,6 +13,7 @@ from .._validation import preserve_close_callback, validate_finite_scalar
 from ._validate_reference import (
     REFERENCE_CONTRIBUTOR_DIM,
     contributor_inputs,
+    extract_component_provenance,
     require_pair,
     require_radian_units,
     summarize_connected_components,
@@ -53,13 +54,6 @@ _CONTRIBUTOR_METHODS = {
 }
 
 _f32 = SCIENCE_FLOAT_DTYPE.type
-
-
-def _scalar_value(value: xr.DataArray) -> float:
-    data = value.data
-    if hasattr(data, "compute"):
-        data = data.compute()
-    return float(np.asarray(data).item())
 
 
 def _values(value: xr.DataArray) -> np.ndarray:
@@ -317,8 +311,8 @@ def apply_reference_offset(
     require_radian_units(estimate["reference_offset_rad"], "reference offset")
 
     phase = as_science_float(phase)
-    offset = _scalar_value(as_science_float(estimate["reference_offset_rad"]))
-    eligible_count = int(_scalar_value(estimate["reference_eligible_count"]))
+    offset = float(_values(as_science_float(estimate["reference_offset_rad"])).item())
+    eligible_count = int(_values(estimate["reference_eligible_count"]).item())
     method = estimate.attrs.get("reference_method", "unknown")
     status = estimate.attrs.get("reference_status", "UNKNOWN")
     supported = np.isfinite(offset) and (
@@ -355,15 +349,7 @@ def apply_reference_offset(
         "offset_rad": offset,
         "eligible_count": eligible_count,
     }
-    component_provenance = {
-        key: estimate.attrs[key]
-        for key in (
-            "reference_component_ids",
-            "reference_includes_unconnected_component",
-            "reference_spans_multiple_components",
-        )
-        if key in estimate.attrs
-    }
+    component_provenance = extract_component_provenance(estimate.attrs)
     result.attrs = {
         **pair.attrs,
         "phase_reference_method": method,
@@ -408,7 +394,7 @@ def reference_phase(
     accepts ``offset_rad`` directly.  Pass ``phase_variable`` /
     ``output_variable`` to compose cleanly after
     :func:`snowin.apply_phase_corrections` or alongside
-    :func:`snowin.reference.apply_reference_ramp`.
+    :func:`snowin.phase_reference.apply_reference_ramp`.
     """
     estimate = estimate_reference_offset(
         observed_phase,

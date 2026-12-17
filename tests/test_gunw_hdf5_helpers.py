@@ -2,10 +2,9 @@ import numpy as np
 import pytest
 
 from snowin.io._nisar_hdf5 import (
-    _read_radar_grid_incidence,
+    _read_radar_grid_incidence_plane,
     _read_radar_los,
     decode_hdf5_scalar,
-    read_attrs_hdf5,
     read_scalar_hdf5,
 )
 
@@ -38,8 +37,6 @@ def test_hdf5_scalar_and_attribute_readers(tmp_path):
 
     assert read_scalar_hdf5(path, "name") == "synthetic-granule"
     assert read_scalar_hdf5(path, "missing") is None
-    assert read_attrs_hdf5(path, "track") == {"label": "track-number"}
-    assert read_attrs_hdf5(path, "missing") == {}
 
 
 def test_read_radar_los_and_incidence_mask_explicit_fill_values_without_dropping_zeros(
@@ -78,7 +75,9 @@ def test_read_radar_los_and_incidence_mask_explicit_fill_values_without_dropping
     np.testing.assert_allclose(los_y, 0.0, atol=0.0)
     np.testing.assert_allclose(los_z[1, 1, 1], 0.8, atol=1e-6)
 
-    inc_plane, _, _, _ = _read_radar_grid_incidence(path, radar_cube_index=0)
+    inc_plane, _, _, _, _, _ = _read_radar_grid_incidence_plane(
+        path, radar_cube_index=0
+    )
     assert np.isnan(inc_plane[1, 1])
     np.testing.assert_allclose(inc_plane[0, 0], 35.0, atol=1e-6)
 

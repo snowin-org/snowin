@@ -9,10 +9,12 @@ from typing import Any
 import numpy as np
 
 from .._precision import SCIENCE_FLOAT_DTYPE
-from .._validation import resolve_epsg_code
+from .._validation import decode_scalar_value, parse_positive_epsg, resolve_epsg_code
 
 RADAR_GRID_GROUP = "/science/LSAR/GUNW/metadata/radarGrid"
 IDENTIFICATION_GROUP = "/science/LSAR/identification"
+
+decode_hdf5_scalar = decode_scalar_value
 
 
 def _require_h5py():
@@ -24,26 +26,8 @@ def _require_h5py():
         ) from exc
 
 
-def decode_hdf5_scalar(value: Any) -> Any:
-    """Decode common scalar/list values returned by h5py."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, np.bytes_):
-        return value.tobytes().decode("utf-8", errors="replace")
-    if isinstance(value, np.ndarray):
-        if value.shape == ():
-            return decode_hdf5_scalar(value.item())
-        if value.dtype.kind in {"S", "U"}:
-            flat = value.flatten()
-            if flat.size == 1:
-                return decode_hdf5_scalar(flat[0])
-            return [decode_hdf5_scalar(v) for v in flat]
-        return value.tolist()
-    if isinstance(value, np.integer):
-        return int(value)
-    if isinstance(value, np.floating):
-        return float(value)
-    return value
+def _decode_attrs(obj: Any) -> dict[str, Any]:
+    return {key: decode_hdf5_scalar(val) for key, val in obj.attrs.items()}
 
 
 def read_scalar_hdf5(nc_file: str | Path, dataset_path: str) -> Any:
@@ -57,27 +41,13 @@ def read_scalar_hdf5(nc_file: str | Path, dataset_path: str) -> Any:
     return decode_hdf5_scalar(value)
 
 
-def read_attrs_hdf5(nc_file: str | Path, dataset_path: str) -> dict[str, Any]:
-    """Read attributes for a dataset/group, returning an empty dict if absent."""
-    nc_file = Path(nc_file)
-    h5py = _require_h5py()
-    with h5py.File(nc_file, "r") as h5:
-        if dataset_path not in h5:
-            return {}
-        return {
-            key: decode_hdf5_scalar(val) for key, val in h5[dataset_path].attrs.items()
-        }
-
-
 def _read_gunw_center_frequency(h5: Any, frequency: str) -> tuple[Any, dict[str, Any]]:
     """Read centerFrequency scalar and attributes from an open GUNW HDF5 handle."""
     path = f"/science/LSAR/GUNW/grids/{frequency}/centerFrequency"
     if path not in h5:
         return None, {}
     dataset = h5[path]
-    value = decode_hdf5_scalar(dataset[()])
-    attrs = {key: decode_hdf5_scalar(val) for key, val in dataset.attrs.items()}
-    return value, attrs
+    return decode_hdf5_scalar(dataset[()]), _decode_attrs(dataset)
 
 
 def read_gunw_center_frequency_hdf5(
@@ -191,46 +161,26 @@ def _read_masked_float(
     return values
 
 
-def _positive_epsg(value: Any) -> int | None:
-    """Parse a positive integer EPSG code from an HDF5 scalar, or None."""
-    if value is None or isinstance(value, (bool, np.bool_)):
-        return None
-    try:
-        code = int(value)
-        if float(value) == code and code > 0:
-            return code
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return None
-
-
 def _read_radar_grid_epsg(group: Any) -> int | None:
     """Resolve an EPSG code from a GUNW ``radarGrid`` HDF5 group, if declared."""
     proj_code: int | None = None
     if "projection" in group:
         proj_ds = group["projection"]
-        proj_attrs = {
-            key: decode_hdf5_scalar(val) for key, val in proj_ds.attrs.items()
-        }
-        proj_code = _positive_epsg(proj_attrs.get("epsg_code"))
+        proj_attrs = _decode_attrs(proj_ds)
+        proj_code = parse_positive_epsg(proj_attrs.get("epsg_code"))
         if proj_code is None:
             try:
                 scalar = decode_hdf5_scalar(proj_ds[()])
             except Exception:
                 scalar = None
-            proj_code = _positive_epsg(scalar)
+            proj_code = parse_positive_epsg(scalar)
         if proj_code is None:
-
-            class _AttrHolder:
-                def __init__(self, attrs: dict[str, Any]) -> None:
-                    self.attrs = attrs
-
-            proj_code = resolve_epsg_code(_AttrHolder(proj_attrs))
+            proj_code = resolve_epsg_code(proj_attrs)
 
     epsg_code: int | None = None
     if "epsg" in group:
         try:
-            epsg_code = _positive_epsg(decode_hdf5_scalar(group["epsg"][()]))
+            epsg_code = parse_positive_epsg(decode_hdf5_scalar(group["epsg"][()]))
         except Exception:
             epsg_code = None
 
@@ -374,20 +324,5 @@ def _read_radar_grid_incidence_plane(
             raise ValueError(
                 "GUNW incidenceAngle plane shape does not match radar-grid coordinates"
             )
-        attrs = {key: decode_hdf5_scalar(value) for key, value in source.attrs.items()}
+        attrs = _decode_attrs(source)
     return values, x, y, attrs, resolved_index, height_m
-
-
-def _read_radar_grid_incidence(
-    gunw_file: str | Path,
-    *,
-    radar_cube_index: int | None = None,
-    expected_epsg: int | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Read one native ellipsoid-incidence plane and its projected grid."""
-    values, x, y, attrs, _, _ = _read_radar_grid_incidence_plane(
-        gunw_file,
-        radar_cube_index=radar_cube_index,
-        expected_epsg=expected_epsg,
-    )
-    return values, x, y, attrs

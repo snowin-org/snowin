@@ -24,7 +24,7 @@ from snowin.io import (
     normalize_gunw_pair,
     open_gunw,
 )
-from snowin.reference import (
+from snowin.phase_reference import (
     apply_reference_offset,
     estimate_reference_offset,
     reference_phase,

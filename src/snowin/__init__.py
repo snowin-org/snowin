@@ -3,12 +3,7 @@
 from __future__ import annotations
 
 from snowin.corrections import apply_phase_corrections
-from snowin.quality import (
-    build_support_dataset,
-    compose_support_mask,
-    summarize_support,
-)
-from snowin.reference import (
+from snowin.phase_reference import (
     extract_station_contributors,
     reference_phase,
     reference_to_snow_free_mask,
@@ -22,6 +17,11 @@ from snowin.snow import (
     compute_oveisgharan_2026_phase,
     compute_oveisgharan_dswe,
     compute_oveisgharan_phase,
+)
+from snowin.support import (
+    build_support_dataset,
+    compose_support_mask,
+    summarize_support,
 )
 from snowin.temporal import accumulate_dswe
 

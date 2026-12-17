@@ -17,7 +17,7 @@ from snowin.io import (
     open_gunw,
 )
 from snowin.io.geometry import _open_dem
-from snowin.reference import MANUAL_OFFSET_METHOD, MEDIAN_OFFSET_METHOD
+from snowin.phase_reference import MANUAL_OFFSET_METHOD, MEDIAN_OFFSET_METHOD
 
 
 @pytest.mark.parametrize("ascending_y", [False, True])

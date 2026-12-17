@@ -18,11 +18,26 @@ import xarray as xr
 
 from .._phase_contract import PHASE_DEFINITION
 from .._precision import as_science_float
+from .._timestamps import iso_utc_timestamp
 from .._validation import (
+    RADIAN_UNITS,
+    extract_spatial_ref,
     preserve_close_callback,
     resolve_epsg_code,
     synthesize_crs_wkt,
     validate_matching_spatial_ref,
+    validate_positive_scalar,
+)
+from ..pair_builder import (
+    NISAR_GUNW_PHASE_TRANSFORM,
+    NISAR_GUNW_SOURCE_PHASE_DEFINITION,
+    _build_phase_normalized_dataset,
+    _require_2d,
+    _require_aligned,
+    _require_radian_units,
+    _serializable_attrs,
+    _serialize_attr_value,
+    normalize_gunw_pair,
 )
 from ._nisar_hdf5 import (
     IDENTIFICATION_GROUP,
@@ -41,17 +56,6 @@ from .geometry import (
     _progress,
     _validate_dem_source,
     _validate_projected_epsg,
-)
-from .phase_normalization import (
-    NISAR_GUNW_PHASE_TRANSFORM,
-    NISAR_GUNW_SOURCE_PHASE_DEFINITION,
-    _build_phase_normalized_dataset,
-    _iso_utc,
-    _positive_scalar,
-    _require_2d,
-    _require_aligned,
-    _serializable_attrs,
-    normalize_gunw_pair,
 )
 
 _SPEED_OF_LIGHT_M_S = 299_792_458.0
@@ -234,15 +238,15 @@ def _decode_connected_components(
         coords={"y": y_coord, "x": x_coord},
         name="connected_component",
     )
+    is_fill: xr.DataArray | None = None
     if variable.dtype.kind == "f":
         is_fill = ~np.isfinite(aligned)
         if fill_scalar is not None:
             is_fill = is_fill | (aligned == fill_scalar)
-        decoded = xr.where(
-            is_fill, np.int32(-1), aligned.where(~is_fill, 0).astype(np.int32)
-        ).astype(np.int32)
     elif fill_scalar is not None:
         is_fill = aligned == fill_scalar
+
+    if is_fill is not None:
         decoded = xr.where(
             is_fill, np.int32(-1), aligned.where(~is_fill, 0).astype(np.int32)
         ).astype(np.int32)
@@ -265,11 +269,7 @@ def _decode_connected_components(
         }
     )
     if fill_scalar is not None:
-        layer_attrs["source_fill_value"] = (
-            int(fill_scalar)
-            if isinstance(fill_scalar, (int, np.integer))
-            else float(fill_scalar)
-        )
+        layer_attrs["source_fill_value"] = fill_scalar
     decoded.attrs = layer_attrs
     return decoded.rename("connected_component")
 
@@ -291,7 +291,7 @@ def _wavelength_from_center_frequency(
             f"GUNW center-frequency units {frequency_units!r} are unsupported at "
             f"{path}; expected hertz"
         )
-    frequency_hz = _positive_scalar("center_frequency_hz", center_frequency)
+    frequency_hz = validate_positive_scalar("center_frequency_hz", center_frequency)
     return _SPEED_OF_LIGHT_M_S / frequency_hz
 
 
@@ -364,14 +364,244 @@ def _parse_nisar_acquisition_time(
     try:
         parsed = datetime.fromisoformat(parseable)
     except ValueError:
-        return _iso_utc(value, f"{role}_time")
+        return iso_utc_timestamp(value, f"{role}_time")
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         # NISAR's product format defines these fields as UTC while omitting
         # an offset suffix. Make that product-specific rule explicit here;
         # see the NISAR L2 Product Format Document v1.2.1. Generic SnowIn
         # timestamp inputs still require Z or an offset.
         text = f"{text}Z"
-    return _iso_utc(text, f"{role}_time")
+    return iso_utc_timestamp(text, f"{role}_time")
+
+
+def _extract_layer_spatial_ref(phase_ds: xr.Dataset) -> xr.DataArray:
+    """Extract and normalize the scalar spatial_ref coordinate from a GUNW layer."""
+    source_projection = phase_ds.get("spatial_ref")
+    if source_projection is None:
+        # nisar_pytools exposes the GUNW grid-mapping variable as
+        # ``projection`` and carries its EPSG code in Dataset attrs.
+        source_projection = phase_ds.get("projection")
+    if source_projection is None:
+        raise ValueError("GUNW phase layer is missing its projection metadata")
+
+    spatial_ref_attrs = _serializable_attrs(source_projection.attrs)
+    if "epsg_code" not in spatial_ref_attrs:
+        dataset_epsg = phase_ds.attrs.get("projection")
+        if dataset_epsg is not None:
+            spatial_ref_attrs["epsg_code"] = _serialize_attr_value(dataset_epsg)
+    if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
+        try:
+            crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
+        except (TypeError, ValueError):
+            crs_wkt = None
+        if crs_wkt is not None:
+            spatial_ref_attrs["crs_wkt"] = crs_wkt
+    return xr.DataArray(
+        source_projection.data,
+        attrs=spatial_ref_attrs,
+        name="spatial_ref",
+    )
+
+
+def _extract_interferogram_layers(
+    phase_ds: xr.Dataset,
+    raw_phase: xr.DataArray,
+    wrs_mask: xr.DataArray | None,
+    *,
+    include_optional_support: bool,
+) -> dict[str, xr.DataArray]:
+    """Extract 2-D interferogram auxiliary layers, connected components, and WRS mask."""
+    additional: dict[str, xr.DataArray] = {}
+    phase_coords = {"y": raw_phase.coords["y"], "x": raw_phase.coords["x"]}
+    for source_name, snowin_name in {
+        "coherenceMagnitude": "coherence",
+        "connectedComponents": "connected_component",
+        "ionospherePhaseScreen": "ionosphere",
+        "ionospherePhaseScreenUncertainty": "ionosphere_unc",
+    }.items():
+        if source_name not in phase_ds:
+            continue
+        variable = phase_ds[source_name]
+        if variable.dims != ("y", "x"):
+            raise ValueError(f"GUNW {source_name} must use dimensions ('y', 'x')")
+        if snowin_name == "connected_component":
+            decoded_cc = _decode_connected_components(
+                variable, y_coord=phase_coords["y"], x_coord=phase_coords["x"]
+            )
+            additional[snowin_name] = decoded_cc
+            if include_optional_support:
+                cc_valid = (decoded_cc >= 1).rename("connected_component_valid")
+                cc_valid.attrs = {
+                    "units": "1",
+                    "long_name": "pixel assigned to a positive connected component",
+                    "definition": (
+                        "True where connected_component >= 1 (excludes -1 fill "
+                        "and 0 unconnected pixels; does not test whether a "
+                        "pixel shares a component with a reference station)"
+                    ),
+                    "source_variable": "connectedComponents",
+                    "grid_mapping": "spatial_ref",
+                }
+                additional["connected_component_valid"] = cc_valid
+            continue
+        layer_attrs = _serializable_attrs(variable.attrs)
+        layer_attrs.update(
+            {"source_variable": source_name, "grid_mapping": "spatial_ref"}
+        )
+        if snowin_name in {"ionosphere", "ionosphere_unc"}:
+            layer_attrs["correction_status"] = "available_not_applied"
+        if snowin_name == "ionosphere":
+            layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
+        additional[snowin_name] = xr.DataArray(
+            variable.data,
+            dims=("y", "x"),
+            coords=phase_coords,
+            attrs=layer_attrs,
+            name=snowin_name,
+        )
+
+    if (
+        wrs_mask is not None
+        and wrs_mask.dims == ("y", "x")
+        and wrs_mask.shape == raw_phase.shape
+    ):
+        aligned_mask = xr.DataArray(
+            wrs_mask.data,
+            dims=("y", "x"),
+            coords=phase_coords,
+            attrs=_serializable_attrs(wrs_mask.attrs),
+            name="mask",
+        )
+        product_valid, water_mask = decode_gunw_wrs_mask(aligned_mask)
+        additional["product_valid"] = product_valid
+        additional["water_mask"] = water_mask
+        if include_optional_support:
+            land_valid = (product_valid & (~water_mask)).rename("land_valid")
+            land_valid.attrs = {
+                "units": "1",
+                "long_name": "valid non-water NISAR GUNW land support",
+                "definition": (
+                    "True where product_valid is True and water_mask is False "
+                    "(False on fill, invalid subswath, and water pixels)"
+                ),
+                "source_variable": str(aligned_mask.name or "mask"),
+                "grid_mapping": "spatial_ref",
+            }
+            additional["land_valid"] = land_valid
+    return additional
+
+
+def _extract_radar_grid_screens(
+    tree: Any,
+    *,
+    phase_epsg: int | None,
+    radar_grid_epsg: int | None,
+) -> dict[str, xr.DataArray]:
+    """Extract native radar-grid tropospheric and solid-Earth tide phase screens."""
+    try:
+        radar_grid = tree[RADAR_GRID_GROUP.lstrip("/")].to_dataset()
+    except KeyError:
+        return {}
+
+    radar_screen_map = {
+        "hydrostaticTroposphericPhaseScreen": "hydro_tropo",
+        "wetTroposphericPhaseScreen": "wet_tropo",
+        "slantRangeSolidEarthTidesPhase": "solid_earth_tide",
+    }
+    if (
+        any(name in radar_grid for name in radar_screen_map)
+        and phase_epsg is not None
+        and radar_grid_epsg is not None
+        and radar_grid_epsg != phase_epsg
+    ):
+        raise ValueError(
+            f"GUNW radarGrid CRS (EPSG:{radar_grid_epsg}) does not match "
+            f"phase grid CRS (EPSG:{phase_epsg})"
+        )
+
+    screens: dict[str, xr.DataArray] = {}
+    for source_name, snowin_name in radar_screen_map.items():
+        if source_name not in radar_grid:
+            continue
+        variable = radar_grid[source_name]
+        if len(variable.dims) == 3 and variable.dims[-2:] == ("y", "x"):
+            dimensions = ("radar_height", "radar_y", "radar_x")
+            source_dimensions = (variable.dims[0], "y", "x")
+        elif variable.dims == ("y", "x"):
+            dimensions = ("radar_y", "radar_x")
+            source_dimensions = ("y", "x")
+        else:
+            raise ValueError(
+                f"GUNW {source_name} must use a radar-grid y/x plane, "
+                "optionally with a leading height dimension; "
+                f"got {variable.dims!r}"
+            )
+        coords = {
+            target: xr.DataArray(
+                variable.coords[source].data,
+                dims=(target,),
+                attrs=_serializable_attrs(variable.coords[source].attrs),
+            )
+            for source, target in zip(source_dimensions, dimensions)
+        }
+        if "radar_height" in coords:
+            coords["radar_height"].attrs.setdefault("units", "m")
+            coords["radar_height"].attrs.setdefault(
+                "long_name", "height above ellipsoid"
+            )
+        layer_attrs = _serializable_attrs(variable.attrs)
+        layer_attrs.update(
+            {
+                "source_variable": source_name,
+                "source_grid": "NISAR GUNW radarGrid",
+                "grid_mapping": "spatial_ref",
+                "correction_status": "available_not_applied",
+            }
+        )
+        # ISCE3 writes the tide screen as -4*pi/lambda times motion toward
+        # the sensor, the negative of its reference-minus-secondary phase.
+        if snowin_name != "solid_earth_tide":
+            layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
+        screens[snowin_name] = xr.DataArray(
+            variable.data,
+            dims=dimensions,
+            coords=coords,
+            attrs=layer_attrs,
+            name=snowin_name,
+        )
+    return screens
+
+
+def _build_gunw_source_paths(
+    frequency: str, pol: str, additional: dict[str, xr.DataArray]
+) -> dict[str, str]:
+    """Assemble provenance HDF5 dataset paths for opened GUNW variables."""
+    unwrapped_group = f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram"
+    pol_group = f"{unwrapped_group}/{pol}"
+    source_paths = {
+        "phase": f"{pol_group}/unwrappedPhase",
+        "center_frequency": f"/science/LSAR/GUNW/grids/{frequency}/centerFrequency",
+    }
+    optional_layer_paths = {
+        "connected_component": f"{pol_group}/connectedComponents",
+        "connected_component_valid": f"{pol_group}/connectedComponents",
+        "product_valid": f"{unwrapped_group}/mask",
+        "water_mask": f"{unwrapped_group}/mask",
+        "land_valid": f"{unwrapped_group}/mask",
+        "ionosphere": f"{pol_group}/ionospherePhaseScreen",
+        "ionosphere_unc": f"{pol_group}/ionospherePhaseScreenUncertainty",
+        "hydro_tropo": f"{RADAR_GRID_GROUP}/hydrostaticTroposphericPhaseScreen",
+        "wet_tropo": f"{RADAR_GRID_GROUP}/wetTroposphericPhaseScreen",
+        "solid_earth_tide": f"{RADAR_GRID_GROUP}/slantRangeSolidEarthTidesPhase",
+    }
+    source_paths.update(
+        {
+            name: layer_path
+            for name, layer_path in optional_layer_paths.items()
+            if name in additional
+        }
+    )
+    return source_paths
 
 
 def open_gunw(
@@ -422,278 +652,41 @@ def open_gunw(
             raise ValueError("GUNW phase layer is missing unwrappedPhase")
         if "x" not in phase_ds.coords or "y" not in phase_ds.coords:
             raise ValueError("GUNW phase layer is missing x/y grid coordinates")
-        source_projection = phase_ds.get("spatial_ref")
-        if source_projection is None:
-            # nisar_pytools exposes the GUNW grid-mapping variable as
-            # ``projection`` and carries its EPSG code in Dataset attrs.
-            source_projection = phase_ds.get("projection")
-        if source_projection is None:
-            raise ValueError("GUNW phase layer is missing its projection metadata")
 
+        spatial_ref = _extract_layer_spatial_ref(phase_ds)
         raw_phase = phase_ds["unwrappedPhase"].rename("unwrappedPhase")
         if raw_phase.dims != ("y", "x"):
             raise ValueError(
                 "GUNW unwrappedPhase must use dimensions ('y', 'x'); "
                 f"got {raw_phase.dims!r}"
             )
-        phase_units = raw_phase.attrs.get("units")
-        if phase_units is None or (
-            isinstance(phase_units, str) and not phase_units.strip()
-        ):
-            raise ValueError("GUNW unwrappedPhase units are missing; expected radians")
-        phase_units = str(phase_units).lower()
-        if phase_units not in {"radians", "radian", "rad"}:
-            raise ValueError(
-                f"GUNW unwrappedPhase units {phase_units!r} are unsupported; "
-                "expected radians"
-            )
-        raw_phase.attrs["units"] = phase_units
-
-        spatial_ref_attrs = _serializable_attrs(source_projection.attrs)
-        if "epsg_code" not in spatial_ref_attrs:
-            dataset_epsg = phase_ds.attrs.get("projection")
-            if dataset_epsg is not None:
-                spatial_ref_attrs["epsg_code"] = _serializable_attrs(
-                    {"epsg_code": dataset_epsg}
-                )["epsg_code"]
-        if "crs_wkt" not in spatial_ref_attrs and "epsg_code" in spatial_ref_attrs:
-            try:
-                crs_wkt = synthesize_crs_wkt(int(spatial_ref_attrs["epsg_code"]))
-            except (TypeError, ValueError):
-                crs_wkt = None
-            if crs_wkt is not None:
-                spatial_ref_attrs["crs_wkt"] = crs_wkt
-        spatial_ref = xr.DataArray(
-            source_projection.data,
-            attrs=spatial_ref_attrs,
-            name="spatial_ref",
+        raw_phase.attrs["units"] = _require_radian_units(
+            raw_phase.attrs, "GUNW unwrappedPhase", normalize_case=True
         )
-        phase_epsg = resolve_epsg_code(spatial_ref)
 
+        phase_epsg = resolve_epsg_code(spatial_ref)
         open_metadata = _read_gunw_open_metadata(
             path,
             frequency=frequency,
             read_center_frequency=(wavelength_m is None),
         )
 
-        additional: dict[str, xr.DataArray] = {}
-        for source_name, snowin_name in {
-            "coherenceMagnitude": "coherence",
-            "connectedComponents": "connected_component",
-            "ionospherePhaseScreen": "ionosphere",
-            "ionospherePhaseScreenUncertainty": "ionosphere_unc",
-        }.items():
-            if source_name in phase_ds:
-                variable = phase_ds[source_name]
-                if variable.dims != ("y", "x"):
-                    raise ValueError(
-                        f"GUNW {source_name} must use dimensions ('y', 'x')"
-                    )
-                if snowin_name == "connected_component":
-                    decoded_cc = _decode_connected_components(
-                        variable,
-                        y_coord=raw_phase.coords["y"],
-                        x_coord=raw_phase.coords["x"],
-                    )
-                    additional[snowin_name] = decoded_cc
-                    if include_optional_support:
-                        cc_valid = (decoded_cc >= 1).rename("connected_component_valid")
-                        cc_valid.attrs = {
-                            "units": "1",
-                            "long_name": "pixel assigned to a positive connected component",
-                            "definition": (
-                                "True where connected_component >= 1 (excludes -1 fill "
-                                "and 0 unconnected pixels; does not test whether a "
-                                "pixel shares a component with a reference station)"
-                            ),
-                            "source_variable": "connectedComponents",
-                            "grid_mapping": "spatial_ref",
-                        }
-                        additional["connected_component_valid"] = cc_valid
-                    continue
-                layer_attrs = _serializable_attrs(variable.attrs)
-                layer_attrs.update(
-                    {
-                        "source_variable": source_name,
-                        "grid_mapping": "spatial_ref",
-                    }
-                )
-                if snowin_name in {"ionosphere", "ionosphere_unc"}:
-                    layer_attrs["correction_status"] = "available_not_applied"
-                if snowin_name == "ionosphere":
-                    layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
-                additional[snowin_name] = xr.DataArray(
-                    variable.data,
-                    dims=("y", "x"),
-                    coords={
-                        "y": raw_phase.coords["y"],
-                        "x": raw_phase.coords["x"],
-                    },
-                    attrs=layer_attrs,
-                    name=snowin_name,
-                )
-
-        if (
-            wrs_mask is not None
-            and wrs_mask.dims == ("y", "x")
-            and wrs_mask.shape == raw_phase.shape
-        ):
-            aligned_mask = xr.DataArray(
-                wrs_mask.data,
-                dims=("y", "x"),
-                coords={
-                    "y": raw_phase.coords["y"],
-                    "x": raw_phase.coords["x"],
-                },
-                attrs=_serializable_attrs(wrs_mask.attrs),
-                name="mask",
+        additional = _extract_interferogram_layers(
+            phase_ds,
+            raw_phase,
+            wrs_mask,
+            include_optional_support=include_optional_support,
+        )
+        additional.update(
+            _extract_radar_grid_screens(
+                tree,
+                phase_epsg=phase_epsg,
+                radar_grid_epsg=open_metadata["radar_grid_epsg"],
             )
-            product_valid, water_mask = decode_gunw_wrs_mask(aligned_mask)
-            additional["product_valid"] = product_valid
-            additional["water_mask"] = water_mask
-            if include_optional_support:
-                land_valid = (product_valid & (~water_mask)).rename("land_valid")
-                land_valid.attrs = {
-                    "units": "1",
-                    "long_name": "valid non-water NISAR GUNW land support",
-                    "definition": (
-                        "True where product_valid is True and water_mask is False "
-                        "(False on fill, invalid subswath, and water pixels)"
-                    ),
-                    "source_variable": str(aligned_mask.name or "mask"),
-                    "grid_mapping": "spatial_ref",
-                }
-                additional["land_valid"] = land_valid
-
-        radar_grid_path = "science/LSAR/GUNW/metadata/radarGrid"
-        try:
-            radar_grid = tree[radar_grid_path].to_dataset()
-        except KeyError:
-            radar_grid = None
-        if radar_grid is not None:
-            radar_screen_map = {
-                "hydrostaticTroposphericPhaseScreen": "hydro_tropo",
-                "wetTroposphericPhaseScreen": "wet_tropo",
-                "slantRangeSolidEarthTidesPhase": "solid_earth_tide",
-            }
-            has_radar_screen = any(name in radar_grid for name in radar_screen_map)
-            radar_grid_epsg = open_metadata["radar_grid_epsg"]
-            if (
-                has_radar_screen
-                and phase_epsg is not None
-                and radar_grid_epsg is not None
-                and radar_grid_epsg != phase_epsg
-            ):
-                raise ValueError(
-                    f"GUNW radarGrid CRS (EPSG:{radar_grid_epsg}) does not match "
-                    f"phase grid CRS (EPSG:{phase_epsg})"
-                )
-            for source_name, snowin_name in radar_screen_map.items():
-                if source_name not in radar_grid:
-                    continue
-                variable = radar_grid[source_name]
-                if len(variable.dims) == 3 and variable.dims[-2:] == ("y", "x"):
-                    height_dim = variable.dims[0]
-                    dimensions = ("radar_height", "radar_y", "radar_x")
-                    source_dimensions = (height_dim, "y", "x")
-                elif variable.dims == ("y", "x"):
-                    dimensions = ("radar_y", "radar_x")
-                    source_dimensions = ("y", "x")
-                else:
-                    raise ValueError(
-                        f"GUNW {source_name} must use a radar-grid y/x plane, "
-                        "optionally with a leading height dimension; "
-                        f"got {variable.dims!r}"
-                    )
-                coords = {
-                    target: xr.DataArray(
-                        variable.coords[source].data,
-                        dims=(target,),
-                        attrs=_serializable_attrs(variable.coords[source].attrs),
-                    )
-                    for source, target in zip(source_dimensions, dimensions)
-                }
-                if "radar_height" in coords:
-                    coords["radar_height"].attrs.setdefault("units", "m")
-                    coords["radar_height"].attrs.setdefault(
-                        "long_name", "height above ellipsoid"
-                    )
-                layer_attrs = _serializable_attrs(variable.attrs)
-                layer_attrs.update(
-                    {
-                        "source_variable": source_name,
-                        "source_grid": "NISAR GUNW radarGrid",
-                        "grid_mapping": "spatial_ref",
-                        "correction_status": "available_not_applied",
-                    }
-                )
-                # ISCE3 writes the tide screen as -4*pi/lambda times motion toward
-                # the sensor, the negative of its reference-minus-secondary phase.
-                if snowin_name != "solid_earth_tide":
-                    layer_attrs["phase_difference_definition"] = PHASE_DEFINITION
-                additional[snowin_name] = xr.DataArray(
-                    variable.data,
-                    dims=dimensions,
-                    coords=coords,
-                    attrs=layer_attrs,
-                    name=snowin_name,
-                )
+        )
 
         granule_id = open_metadata["granule_id"]
-        ident_metadata = open_metadata["ident_metadata"]
-        source_paths = {
-            "phase": (
-                f"/science/LSAR/GUNW/grids/{frequency}/"
-                f"unwrappedInterferogram/{pol}/unwrappedPhase"
-            ),
-            "center_frequency": (
-                f"/science/LSAR/GUNW/grids/{frequency}/centerFrequency"
-            ),
-        }
-        optional_layer_paths = {
-            "connected_component": (
-                f"/science/LSAR/GUNW/grids/{frequency}/"
-                f"unwrappedInterferogram/{pol}/connectedComponents"
-            ),
-            "connected_component_valid": (
-                f"/science/LSAR/GUNW/grids/{frequency}/"
-                f"unwrappedInterferogram/{pol}/connectedComponents"
-            ),
-            "product_valid": (
-                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
-            ),
-            "water_mask": (
-                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
-            ),
-            "land_valid": (
-                f"/science/LSAR/GUNW/grids/{frequency}/unwrappedInterferogram/mask"
-            ),
-            "ionosphere": (
-                f"/science/LSAR/GUNW/grids/{frequency}/"
-                f"unwrappedInterferogram/{pol}/ionospherePhaseScreen"
-            ),
-            "ionosphere_unc": (
-                f"/science/LSAR/GUNW/grids/{frequency}/"
-                f"unwrappedInterferogram/{pol}/ionospherePhaseScreenUncertainty"
-            ),
-            "hydro_tropo": (
-                "/science/LSAR/GUNW/metadata/radarGrid/"
-                "hydrostaticTroposphericPhaseScreen"
-            ),
-            "wet_tropo": (
-                "/science/LSAR/GUNW/metadata/radarGrid/wetTroposphericPhaseScreen"
-            ),
-            "solid_earth_tide": (
-                "/science/LSAR/GUNW/metadata/radarGrid/slantRangeSolidEarthTidesPhase"
-            ),
-        }
-        source_paths.update(
-            {
-                name: layer_path
-                for name, layer_path in optional_layer_paths.items()
-                if name in additional
-            }
-        )
+        source_paths = _build_gunw_source_paths(frequency, pol, additional)
         source_metadata = {
             "source_dataset_paths": json.dumps(source_paths, sort_keys=True),
             "source_reader": "nisar_pytools.open_nisar; SnowIn identity phase normalization",
@@ -707,10 +700,10 @@ def open_gunw(
             ),
             "polarization": pol,
             "incidence_angle_status": "not_computed",
-            **ident_metadata,
+            **open_metadata["ident_metadata"],
         }
         resolved_wavelength = (
-            _positive_scalar("wavelength_m", wavelength_m)
+            validate_positive_scalar("wavelength_m", wavelength_m)
             if wavelength_m is not None
             else _wavelength_from_center_frequency(
                 open_metadata["center_frequency"],
@@ -753,138 +746,124 @@ def open_gunw(
     return result
 
 
-def _compute_gunw_incidence_components(
-    gunw_file: str | Path,
+def _build_geometry_valid(
+    incidence: xr.DataArray, incidence_reference: str
+) -> xr.DataArray:
+    """Build the canonical boolean geometry_valid support layer from incidence."""
+    geometry_valid = (
+        np.isfinite(incidence) & (incidence >= 0.0) & (incidence < math.pi / 2.0)
+    ).rename("geometry_valid")
+    geometry_valid.attrs = {
+        "units": "1",
+        "long_name": "valid incidence geometry support",
+        "definition": "incidence_angle is finite and in [0, pi/2)",
+        "incidence_angle_reference": incidence_reference,
+        "grid_mapping": "spatial_ref",
+    }
+    return geometry_valid
+
+
+def _cast_float_data_vars(dataset: xr.Dataset) -> None:
+    """Cast floating-point science variables in ``dataset`` to canonical Float32."""
+    for name, variable in dataset.data_vars.items():
+        if name != "spatial_ref" and variable.dtype.kind == "f":
+            dataset[name] = as_science_float(variable)
+
+
+def _compute_product_ellipsoid_incidence(
+    path: Path,
     target: xr.Dataset,
     *,
-    dem_source: DEMSource = "nisar_cop30",
-    dem: str | Path | xr.DataArray | None = None,
-    vertical_correction_m: xr.DataArray | str | Path | None = None,
-    require_vertical_datum_match: bool = False,
-    incidence_source: Literal["dem_local", "product_ellipsoid"] = "dem_local",
-    radar_cube_index: int | None = None,
-    incidence_resampling: str = "linear",
-    geometry_chunks: int | tuple[int, int] | None = None,
-    out_of_bounds: Literal["raise", "nan"] = "raise",
-    include_terrain_geometry: bool = False,
-    progress: bool = True,
-) -> tuple[xr.DataArray, xr.DataArray | None, xr.DataArray | None]:
-    """Compute GUNW incidence plus optional layover mask and slope cosine."""
-    if not isinstance(target, xr.Dataset) or "phase" not in target:
-        raise TypeError("target must be an xarray.Dataset containing 'phase'")
-    _require_2d("phase", target["phase"])
-    path = Path(gunw_file).expanduser().resolve()
-    if not path.exists():
-        raise FileNotFoundError(f"GUNW file not found: {path}")
-    target_granule_id = target.attrs.get("source_granule_id")
-    if target_granule_id is not None:
-        gunw_granule_id = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/granuleId")
-        if gunw_granule_id is None:
-            raise ValueError(
-                "GUNW is missing granuleId needed to verify it matches the target"
-            )
-        if str(gunw_granule_id) != str(target_granule_id):
-            raise ValueError(
-                "GUNW granuleId does not match target source_granule_id: "
-                f"{gunw_granule_id!r} != {target_granule_id!r}"
-            )
-    dem_source = _validate_dem_source(dem_source)
-    if incidence_source not in {"dem_local", "product_ellipsoid"}:
-        raise ValueError("incidence_source must be 'dem_local' or 'product_ellipsoid'")
-    if incidence_resampling not in {"linear", "nearest"}:
-        raise ValueError("incidence_resampling must be 'linear' or 'nearest'")
-    spatial_ref_var = (
-        target.coords.get("spatial_ref")
-        if "spatial_ref" in target.coords
-        else target.data_vars.get("spatial_ref")
+    epsg_code: int,
+    radar_cube_index: int | None,
+    incidence_resampling: str,
+    progress: bool,
+) -> xr.DataArray:
+    _progress("opening GUNW ellipsoid incidence field", progress)
+    (
+        values,
+        x_radar,
+        y_radar,
+        source_attrs,
+        resolved_cube_index,
+        height_m,
+    ) = _read_radar_grid_incidence_plane(
+        path,
+        radar_cube_index=radar_cube_index,
+        expected_epsg=epsg_code,
     )
-    if spatial_ref_var is None:
-        raise ValueError("target is missing spatial_ref metadata")
-    epsg_code = resolve_epsg_code(spatial_ref_var)
-    if epsg_code is None:
-        raise ValueError("target spatial_ref is missing epsg_code")
-    if incidence_source == "product_ellipsoid":
-        if include_terrain_geometry:
-            raise ValueError(
-                "include_terrain_geometry=True requires incidence_source='dem_local'"
-            )
-        _progress("opening GUNW ellipsoid incidence field", progress)
-        (
-            values,
-            x_radar,
-            y_radar,
-            source_attrs,
-            resolved_cube_index,
-            height_m,
-        ) = _read_radar_grid_incidence_plane(
-            path,
-            radar_cube_index=radar_cube_index,
-            expected_epsg=int(epsg_code),
+    source_incidence_units = source_attrs.get("units")
+    if source_incidence_units is None:
+        raise ValueError("GUNW incidenceAngle units are missing; expected degrees")
+    if source_incidence_units not in _KNOWN_SOURCE_ANGLE_UNITS:
+        raise ValueError(
+            f"GUNW incidenceAngle units {source_incidence_units!r} are "
+            "unsupported; expected degrees"
         )
-        source_incidence_units = source_attrs.get("units")
-        if source_incidence_units is None:
-            raise ValueError("GUNW incidenceAngle units are missing; expected degrees")
-        if source_incidence_units not in _KNOWN_SOURCE_ANGLE_UNITS:
-            raise ValueError(
-                f"GUNW incidenceAngle units {source_incidence_units!r} are "
-                "unsupported; expected degrees"
-            )
-        raw_incidence = xr.DataArray(
-            values,
-            dims=("y", "x"),
-            coords={"y": y_radar, "x": x_radar},
-            attrs=_serializable_attrs(source_attrs),
-            name="incidence_angle",
-        )
-        incidence = raw_incidence * (math.pi / 180.0)
-        incidence.attrs = _serializable_attrs(raw_incidence.attrs)
-        incidence.attrs.update(
-            {
-                "units": "rad",
-                "incidence_angle_reference": "ellipsoid",
-                "incidence_angle_origin": "product_ellipsoid",
-                "source_units": source_incidence_units,
-                "source_variable": "incidenceAngle",
-                "grid_mapping": "spatial_ref",
-            }
-        )
-        phase = target["phase"]
-        already_aligned = np.array_equal(
-            incidence.coords["x"].data, phase.coords["x"].data
-        ) and np.array_equal(incidence.coords["y"].data, phase.coords["y"].data)
-        if already_aligned:
-            incidence = incidence.assign_coords(
-                x=phase.coords["x"], y=phase.coords["y"]
-            )
-        else:
-            incidence = incidence.interp_like(phase, method=incidence_resampling)
-        incidence.attrs.update(
-            {
-                "incidence_angle_source": "NISAR GUNW radarGrid ellipsoid incidenceAngle",
-                "incidence_angle_source_dataset_path": (
-                    f"{RADAR_GRID_GROUP}/incidenceAngle"
-                ),
-                "incidence_angle_origin": "product_ellipsoid",
-                "incidence_angle_grid_alignment": (
-                    "already_aligned" if already_aligned else "resampled_to_phase_grid"
-                ),
-                "incidence_angle_resampling": (
-                    "none" if already_aligned else incidence_resampling
-                ),
-                "incidence_angle_radar_cube_index": resolved_cube_index,
-            }
-        )
-        if height_m is not None:
-            incidence.attrs["incidence_angle_height_above_ellipsoid_m"] = height_m
-        incidence_f32 = as_science_float(incidence)
-        incidence_f32 = incidence_f32.where(
-            (incidence_f32 >= 0.0) & (incidence_f32 < math.pi / 2.0)
-        )
-        incidence_f32.attrs = dict(incidence.attrs)
-        return incidence_f32.rename("incidence_angle"), None, None
+    incidence = xr.DataArray(
+        values,
+        dims=("y", "x"),
+        coords={"y": y_radar, "x": x_radar},
+        name="incidence_angle",
+    ) * (math.pi / 180.0)
+    phase = target["phase"]
+    already_aligned = np.array_equal(
+        incidence.coords["x"].data, phase.coords["x"].data
+    ) and np.array_equal(incidence.coords["y"].data, phase.coords["y"].data)
+    if already_aligned:
+        incidence = incidence.assign_coords(x=phase.coords["x"], y=phase.coords["y"])
+    else:
+        incidence = incidence.interp_like(phase, method=incidence_resampling)
 
+    attrs = _serializable_attrs(source_attrs)
+    attrs.update(
+        {
+            "units": "rad",
+            "incidence_angle_reference": "ellipsoid",
+            "incidence_angle_origin": "product_ellipsoid",
+            "source_units": source_incidence_units,
+            "source_variable": "incidenceAngle",
+            "grid_mapping": "spatial_ref",
+            "incidence_angle_source": "NISAR GUNW radarGrid ellipsoid incidenceAngle",
+            "incidence_angle_source_dataset_path": (
+                f"{RADAR_GRID_GROUP}/incidenceAngle"
+            ),
+            "incidence_angle_grid_alignment": (
+                "already_aligned" if already_aligned else "resampled_to_phase_grid"
+            ),
+            "incidence_angle_resampling": (
+                "none" if already_aligned else incidence_resampling
+            ),
+            "incidence_angle_radar_cube_index": resolved_cube_index,
+        }
+    )
+    if height_m is not None:
+        attrs["incidence_angle_height_above_ellipsoid_m"] = height_m
+
+    incidence_f32 = as_science_float(incidence)
+    incidence_f32 = incidence_f32.where(
+        (incidence_f32 >= 0.0) & (incidence_f32 < math.pi / 2.0)
+    )
+    incidence_f32.attrs = attrs
+    return incidence_f32.rename("incidence_angle")
+
+
+def _compute_dem_local_incidence(
+    path: Path,
+    target: xr.Dataset,
+    *,
+    epsg_code: int,
+    dem_source: DEMSource,
+    dem: str | Path | xr.DataArray | None,
+    vertical_correction_m: xr.DataArray | str | Path | None,
+    require_vertical_datum_match: bool,
+    geometry_chunks: int | tuple[int, int] | None,
+    out_of_bounds: Literal["raise", "nan"],
+    include_terrain_geometry: bool,
+    progress: bool,
+) -> tuple[xr.DataArray, xr.DataArray | None, xr.DataArray | None]:
     _progress("preparing DEM for local incidence", progress)
-    _validate_projected_epsg(int(epsg_code), label="target grid")
+    _validate_projected_epsg(epsg_code, label="target grid")
     target_x = np.asarray(target.coords["x"].data)
     target_y = np.asarray(target.coords["y"].data)
     if dem is None or (isinstance(dem, str) and dem == "auto"):
@@ -899,19 +878,18 @@ def _compute_gunw_incidence_components(
             f"The selected DEM source is {dem_source!r}; verify its vertical "
             "datum and apply any required geoid/ellipsoid correction.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
-    dem_input = dem
     dem_grid = _open_dem(
-        dem_input,
+        dem,
         x=target_x,
         y=target_y,
-        epsg_code=int(epsg_code),
+        epsg_code=epsg_code,
         dem_source=dem_source,
     )
     _progress("reading GUNW radar-grid LOS vectors", progress)
     heights, x_radar, y_radar, los_x, los_y, los_z = _read_radar_los(
-        path, expected_epsg=int(epsg_code)
+        path, expected_epsg=epsg_code
     )
     incidence, layover_mask, terrain_slope_cos = _compute_local_incidence_components(
         dem_grid,
@@ -921,7 +899,7 @@ def _compute_gunw_incidence_components(
         heights,
         x_radar,
         y_radar,
-        epsg_code=int(epsg_code),
+        epsg_code=epsg_code,
         vertical_correction_m=vertical_correction_m,
         require_vertical_datum_match=require_vertical_datum_match,
         dem_source=dem_source,
@@ -973,9 +951,9 @@ def _compute_gunw_incidence_components(
                 "vertical_correction_source", "none"
             ),
             "coordinate_orientation": "GUNW projected x/y phase-grid coordinates",
-            "dem_input": str(dem_input)
-            if not isinstance(dem_input, xr.DataArray)
-            else "xarray.DataArray",
+            "dem_input": (
+                str(dem) if not isinstance(dem, xr.DataArray) else "xarray.DataArray"
+            ),
             "incidence_angle_resampling": (
                 "DEM already aligned with the GUNW phase grid; no resampling"
                 if incidence.attrs.get("dem_grid_alignment") == "already_aligned"
@@ -985,6 +963,83 @@ def _compute_gunw_incidence_components(
         }
     )
     return incidence.rename("incidence_angle"), layover_mask, terrain_slope_cos
+
+
+def _compute_gunw_incidence_components(
+    gunw_file: str | Path,
+    target: xr.Dataset,
+    *,
+    dem_source: DEMSource = "nisar_cop30",
+    dem: str | Path | xr.DataArray | None = None,
+    vertical_correction_m: xr.DataArray | str | Path | None = None,
+    require_vertical_datum_match: bool = False,
+    incidence_source: Literal["dem_local", "product_ellipsoid"] = "dem_local",
+    radar_cube_index: int | None = None,
+    incidence_resampling: str = "linear",
+    geometry_chunks: int | tuple[int, int] | None = None,
+    out_of_bounds: Literal["raise", "nan"] = "raise",
+    include_terrain_geometry: bool = False,
+    progress: bool = True,
+) -> tuple[xr.DataArray, xr.DataArray | None, xr.DataArray | None]:
+    """Compute GUNW incidence plus optional layover mask and slope cosine."""
+    if not isinstance(target, xr.Dataset) or "phase" not in target:
+        raise TypeError("target must be an xarray.Dataset containing 'phase'")
+    _require_2d("phase", target["phase"])
+    path = Path(gunw_file).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"GUNW file not found: {path}")
+    target_granule_id = target.attrs.get("source_granule_id")
+    if target_granule_id is not None:
+        gunw_granule_id = read_scalar_hdf5(path, f"{IDENTIFICATION_GROUP}/granuleId")
+        if gunw_granule_id is None:
+            raise ValueError(
+                "GUNW is missing granuleId needed to verify it matches the target"
+            )
+        if str(gunw_granule_id) != str(target_granule_id):
+            raise ValueError(
+                "GUNW granuleId does not match target source_granule_id: "
+                f"{gunw_granule_id!r} != {target_granule_id!r}"
+            )
+    dem_source = _validate_dem_source(dem_source)
+    if incidence_source not in {"dem_local", "product_ellipsoid"}:
+        raise ValueError("incidence_source must be 'dem_local' or 'product_ellipsoid'")
+    if incidence_resampling not in {"linear", "nearest"}:
+        raise ValueError("incidence_resampling must be 'linear' or 'nearest'")
+    spatial_ref_var = extract_spatial_ref(target)
+    if spatial_ref_var is None:
+        raise ValueError("target is missing spatial_ref metadata")
+    epsg_code = resolve_epsg_code(spatial_ref_var)
+    if epsg_code is None:
+        raise ValueError("target spatial_ref is missing epsg_code")
+
+    if incidence_source == "product_ellipsoid":
+        if include_terrain_geometry:
+            raise ValueError(
+                "include_terrain_geometry=True requires incidence_source='dem_local'"
+            )
+        incidence = _compute_product_ellipsoid_incidence(
+            path,
+            target,
+            epsg_code=int(epsg_code),
+            radar_cube_index=radar_cube_index,
+            incidence_resampling=incidence_resampling,
+            progress=progress,
+        )
+        return incidence, None, None
+
+    return _compute_dem_local_incidence(
+        path,
+        target,
+        epsg_code=int(epsg_code),
+        dem_source=dem_source,
+        dem=dem,
+        vertical_correction_m=vertical_correction_m,
+        require_vertical_datum_match=require_vertical_datum_match,
+        geometry_chunks=geometry_chunks,
+        out_of_bounds=out_of_bounds,
+        include_terrain_geometry=include_terrain_geometry,
+        progress=progress,
+    )
 
 
 def compute_gunw_incidence(
@@ -1061,25 +1116,14 @@ def add_gunw_incidence(
     _require_aligned(target["phase"], incidence)
     # Caller-created pairs follow the same precision contract as open_gunw.
     # Mutate the owner to preserve its lazy file-resource close callback.
-    for name, variable in target.data_vars.items():
-        if name != "spatial_ref" and variable.dtype.kind == "f":
-            target[name] = as_science_float(variable)
+    _cast_float_data_vars(target)
     target["phase"] = as_science_float(target["phase"])
     target["incidence_angle"] = incidence
     target["incidence_angle"].attrs = _serializable_attrs(incidence.attrs)
-    geometry_valid = (
-        np.isfinite(incidence) & (incidence >= 0.0) & (incidence < math.pi / 2.0)
-    ).rename("geometry_valid")
-    geometry_valid.attrs = {
-        "units": "1",
-        "long_name": "valid incidence geometry support",
-        "definition": "incidence_angle is finite and in [0, pi/2)",
-        "incidence_angle_reference": incidence.attrs.get(
-            "incidence_angle_reference", "unknown"
-        ),
-        "grid_mapping": "spatial_ref",
-    }
-    target["geometry_valid"] = geometry_valid
+    target["geometry_valid"] = _build_geometry_valid(
+        incidence,
+        str(incidence.attrs.get("incidence_angle_reference", "unknown")),
+    )
     if include_terrain_geometry:
         assert layover_mask is not None
         assert terrain_slope_cos is not None
@@ -1096,8 +1140,6 @@ def add_gunw_incidence(
         _dataset_incidence_attrs(incidence.attrs, protect_pair_attrs=True)
     )
     target.attrs["incidence_angle_status"] = "computed"
-    if incidence.attrs.get("incidence_angle_reference") == "local":
-        target.attrs["incidence_angle_reference"] = "local"
     target.attrs["incidence_angle_source"] = incidence.attrs.get(
         "incidence_angle_source", "explicit GUNW incidence calculation"
     )
@@ -1148,7 +1190,7 @@ def attach_incidence(
     validate_matching_spatial_ref(pair, incidence, label="pair and incidence_angle")
 
     units = incidence.attrs.get("units")
-    if units not in {"rad", "radian", "radians"}:
+    if units not in RADIAN_UNITS:
         raise ValueError(
             f"incidence units {units!r} are missing or unsupported; expected radians"
         )
@@ -1162,32 +1204,17 @@ def attach_incidence(
     incidence_f32 = as_science_float(incidence).rename("incidence_angle")
     incidence_f32.attrs = _serializable_attrs(incidence.attrs)
     incidence_f32.attrs.update({"units": "rad", "grid_mapping": "spatial_ref"})
-    geometry_valid = (
-        np.isfinite(incidence_f32)
-        & (incidence_f32 >= 0.0)
-        & (incidence_f32 < math.pi / 2.0)
-    ).rename("geometry_valid")
-    geometry_valid.attrs = {
-        "units": "1",
-        "long_name": "valid incidence geometry support",
-        "definition": "incidence_angle is finite and in [0, pi/2)",
-        "incidence_angle_reference": incidence_ref,
-        "grid_mapping": "spatial_ref",
-    }
 
     result = pair.copy(deep=False)
-    for name, variable in result.data_vars.items():
-        if name != "spatial_ref" and variable.dtype.kind == "f":
-            result[name] = as_science_float(variable)
+    _cast_float_data_vars(result)
     result["incidence_angle"] = incidence_f32
-    result["geometry_valid"] = geometry_valid
+    result["geometry_valid"] = _build_geometry_valid(incidence_f32, incidence_ref)
     result.attrs = dict(pair.attrs)
     result.attrs.update(
         _dataset_incidence_attrs(incidence_f32.attrs, protect_pair_attrs=True)
     )
     result.attrs["snowin_data_state"] = "retrieval_ready_pair"
     result.attrs["incidence_angle_status"] = "attached"
-    result.attrs["incidence_angle_reference"] = incidence_ref
     return preserve_close_callback(pair, result)
 
 

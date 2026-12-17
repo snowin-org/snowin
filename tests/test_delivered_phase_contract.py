@@ -17,7 +17,7 @@ from snowin import (
     reference_phase,
 )
 from snowin.io import NISAR_GUNW_PHASE_TRANSFORM, normalize_gunw_pair, open_gunw
-from snowin.reference import apply_reference_offset, estimate_reference_offset
+from snowin.phase_reference import apply_reference_offset, estimate_reference_offset
 
 CANONICAL = "reference_minus_secondary"
 OPPOSITE = "secondary_minus_reference"

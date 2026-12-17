@@ -1,20 +1,24 @@
-"""Input checks shared by the phase-referencing functions in :mod:`snowin.reference`."""
+"""Input checks shared by the phase-referencing functions in :mod:`snowin.phase_reference`."""
 
 from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 
 import numpy as np
 import xarray as xr
 
 from .._phase_contract import require_canonical_phase
 from .._precision import as_science_float
-from .._validation import validate_matching_spatial_ref
+from .._validation import METRE_UNITS, RADIAN_UNITS, validate_matching_spatial_ref
 
 REFERENCE_CONTRIBUTOR_DIM = "reference_contributor"
-ANGLE_UNITS = {"rad", "radian", "radians"}
-METRE_UNITS = {"m", "meter", "meters", "metre", "metres"}
+_COMPONENT_PROVENANCE_KEYS = (
+    "reference_component_ids",
+    "reference_includes_unconnected_component",
+    "reference_spans_multiple_components",
+)
 
 
 def require_pair(pair: object, phase_variable: str = "phase") -> xr.DataArray:
@@ -34,7 +38,7 @@ def require_yx(phase: xr.DataArray, phase_variable: str) -> None:
 def require_radian_units(value: xr.DataArray, name: str) -> None:
     """Require explicit radian units metadata on a phase or angle DataArray."""
     units = value.attrs.get("units")
-    if not isinstance(units, str) or units.strip().casefold() not in ANGLE_UNITS:
+    if not isinstance(units, str) or units.strip().casefold() not in RADIAN_UNITS:
         raise ValueError(f"{name} must declare radians in its units metadata")
 
 
@@ -43,6 +47,16 @@ def require_metre_units(value: xr.DataArray, name: str) -> None:
     units = value.attrs.get("units")
     if not isinstance(units, str) or units.strip().casefold() not in METRE_UNITS:
         raise ValueError(f"{name} must declare elevation units of metres")
+
+
+def require_canonical_yx_phase(pair: xr.Dataset, phase_variable: str) -> xr.DataArray:
+    """Validate canonical 2-D ('y', 'x') radian phase on a pair Dataset."""
+    phase = pair[phase_variable]
+    require_yx(phase, phase_variable)
+    require_radian_units(phase, phase_variable)
+    require_canonical_phase(pair.attrs, "pair")
+    require_canonical_phase(phase.attrs, phase_variable)
+    return phase
 
 
 def require_grid_aligned(name: str, value: object, phase: xr.DataArray) -> None:
@@ -81,6 +95,15 @@ def require_unique_ids(ids: list[str], *, label: str) -> None:
         raise ValueError(f"{label} contains duplicate IDs: {duplicates}")
 
 
+def _require_expected_phase_dataarray(name: str, value: object) -> xr.DataArray:
+    if not isinstance(value, xr.DataArray):
+        raise TypeError(
+            f"{name} must be an xarray.DataArray declaring units='rad' and "
+            "phase_difference_definition; compute_*_phase returns one"
+        )
+    return value
+
+
 def declared_expected_phase_1d(
     name: str,
     value: object,
@@ -88,44 +111,34 @@ def declared_expected_phase_1d(
     expected_ids: list[str] | None = None,
 ) -> np.ndarray:
     """Return 1-D expected phase values after validating shape, units, sign, and labels."""
-    if not isinstance(value, xr.DataArray):
-        raise TypeError(
-            f"{name} must be an xarray.DataArray declaring units='rad' and "
-            "phase_difference_definition; compute_*_phase returns one"
-        )
-    if value.ndim != 1:
-        raise ValueError(f"{name} must be a 1-D xarray.DataArray; got {value.ndim}-D")
-    require_radian_units(value, name)
-    require_canonical_phase(value.attrs, name)
-    dim = value.dims[0]
+    da = _require_expected_phase_dataarray(name, value)
+    if da.ndim != 1:
+        raise ValueError(f"{name} must be a 1-D xarray.DataArray; got {da.ndim}-D")
+    require_radian_units(da, name)
+    require_canonical_phase(da.attrs, name)
+    dim = da.dims[0]
     if expected_ids is not None:
-        if value.sizes[dim] != len(expected_ids):
+        if da.sizes[dim] != len(expected_ids):
             raise ValueError(f"{name} length must match number of stations")
-        if dim in value.coords:
-            coord_labels = [
-                str(v) for v in np.asarray(value.coords[dim].values).ravel()
-            ]
+        if dim in da.coords:
+            coord_labels = [str(v) for v in np.asarray(da.coords[dim].values).ravel()]
             if coord_labels != expected_ids:
                 raise ValueError(
                     f"{name} coordinate labels {coord_labels} do not match "
                     f"station IDs {expected_ids}"
                 )
-    return np.asarray(value.values, dtype=float)
+    return np.asarray(da.values, dtype=float)
 
 
 def declared_expected_phase_2d(
     name: str, value: object, phase: xr.DataArray
 ) -> np.ndarray:
     """Return 2-D grid-aligned expected phase after validating units and sign."""
-    if not isinstance(value, xr.DataArray):
-        raise TypeError(
-            f"{name} must be an xarray.DataArray declaring units='rad' and "
-            "phase_difference_definition; compute_*_phase returns one"
-        )
-    require_grid_aligned(name, value, phase)
-    require_radian_units(value, name)
-    require_canonical_phase(value.attrs, name)
-    return np.asarray(value.values, dtype=float)
+    da = _require_expected_phase_dataarray(name, value)
+    require_grid_aligned(name, da, phase)
+    require_radian_units(da, name)
+    require_canonical_phase(da.attrs, name)
+    return np.asarray(da.values, dtype=float)
 
 
 def _contributor_vector(name: str, value: object) -> xr.DataArray:
@@ -152,6 +165,16 @@ def _require_matching_contributor_coords(
         )
 
 
+def _aligned_contributor_vector(
+    name: str, value: object, reference: xr.DataArray
+) -> xr.DataArray:
+    vector = _contributor_vector(name, value)
+    if vector.sizes != reference.sizes:
+        raise ValueError(f"{name} must match reference contributor length")
+    _require_matching_contributor_coords(name, vector, reference)
+    return vector
+
+
 def _normalize_exclusion_reasons(raw: xr.DataArray) -> np.ndarray:
     """Normalize None, NaN, and empty/whitespace strings to 'eligible'."""
     values = np.asarray(raw.values, dtype=object).ravel()
@@ -161,12 +184,13 @@ def _normalize_exclusion_reasons(raw: xr.DataArray) -> np.ndarray:
             isinstance(item, (float, np.floating)) and math.isnan(float(item))
         ):
             normalized.append("eligible")
-        elif isinstance(item, (bytes, np.bytes_)):
-            text = item.decode("utf-8", errors="replace").strip()
-            normalized.append(text if text else "eligible")
         else:
-            text = str(item).strip()
-            normalized.append(text if text else "eligible")
+            text = (
+                item.decode("utf-8", errors="replace").strip()
+                if isinstance(item, (bytes, np.bytes_))
+                else str(item).strip()
+            )
+            normalized.append(text or "eligible")
     return np.asarray(normalized, dtype=str)
 
 
@@ -182,6 +206,11 @@ def summarize_connected_components(values: np.ndarray) -> dict[str, object]:
         "reference_includes_unconnected_component": includes_unconnected,
         "reference_spans_multiple_components": spans_multiple,
     }
+
+
+def extract_component_provenance(attrs: Mapping[str, object]) -> dict[str, object]:
+    """Copy connected-component provenance attributes when present on an estimate."""
+    return {key: attrs[key] for key in _COMPONENT_PROVENANCE_KEYS if key in attrs}
 
 
 def contributor_inputs(
@@ -240,10 +269,9 @@ def contributor_inputs(
             name="reference_contributor_id",
         )
     else:
-        identifiers = _contributor_vector("contributor_id", contributor_id)
-        if identifiers.sizes != observed.sizes:
-            raise ValueError("contributor_id must match reference contributor length")
-        _require_matching_contributor_coords("contributor_id", identifiers, observed)
+        identifiers = _aligned_contributor_vector(
+            "contributor_id", contributor_id, observed
+        )
         id_list = [str(v) for v in np.asarray(identifiers.values).ravel()]
         require_unique_ids(id_list, label="contributor_id")
         identifiers = xr.DataArray(
@@ -260,10 +288,9 @@ def contributor_inputs(
             coords=label,
         )
     else:
-        raw_reasons = _contributor_vector("exclusion_reason", exclusion_reason)
-        if raw_reasons.sizes != observed.sizes:
-            raise ValueError("exclusion_reason must match reference contributor length")
-        _require_matching_contributor_coords("exclusion_reason", raw_reasons, observed)
+        raw_reasons = _aligned_contributor_vector(
+            "exclusion_reason", exclusion_reason, observed
+        )
         caller_reasons = xr.DataArray(
             _normalize_exclusion_reasons(raw_reasons),
             dims=(REFERENCE_CONTRIBUTOR_DIM,),
@@ -273,12 +300,9 @@ def contributor_inputs(
 
     component_out: xr.DataArray | None = None
     if connected_component is not None:
-        raw_cc = _contributor_vector("connected_component", connected_component)
-        if raw_cc.sizes != observed.sizes:
-            raise ValueError(
-                "connected_component must match reference contributor length"
-            )
-        _require_matching_contributor_coords("connected_component", raw_cc, observed)
+        raw_cc = _aligned_contributor_vector(
+            "connected_component", connected_component, observed
+        )
         if raw_cc.dtype.kind not in "iu":
             raise TypeError("connected_component must contain integer labels")
         component_out = xr.DataArray(

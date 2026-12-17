@@ -174,7 +174,11 @@ grids, and provenance remain delivered; application requires an explicit sign
 and alignment decision. Real-product SWE accuracy remains a separate validation
 task.
 
-The correction screens do not all share one sign. ISCE3 computes the
+The correction screens do not all share one sign. ISCE3 estimates the
+[ionospheric screen](https://github.com/isce-framework/isce3/blob/develop/python/packages/isce3/atmosphere/main_band_estimation.py)
+directly from `phi_0 = phi_nondisp + phi_disp` (and writes `dispersive` without
+sign inversion in `nisar/workflows/ionosphere.py`), so `'subtract'` removes it.
+ISCE3 computes the
 [tropospheric screens](https://github.com/isce-framework/isce3/blob/develop/python/packages/nisar/workflows/troposphere.py)
 as `-4*pi/wavelength * (delay_reference - delay_secondary)`. Delay lengthens
 the range, so this is the reference-minus-secondary contribution and
