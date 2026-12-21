@@ -1,6 +1,6 @@
 # InSAR & Phase-Based Seasonal Snow (SWE) Literature
 
-A curated bibliography of **109** interferometric and phase-based seasonal snow (SWE and snow-depth) studies spanning **1999–2027** (60 journal articles, 43 conference papers, 5 preprints, and 1 book chapter), grouped in reverse chronological order.
+A curated bibliography of **110** interferometric and phase-based seasonal snow (SWE and snow-depth) studies spanning **1999–2027** (62 journal articles, 43 conference papers, 4 preprints, and 1 book chapter), grouped in reverse chronological order.
 
 This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Interferometric Synthetic Aperture Radar (InSAR) for Monitoring Seasonal Snow*, *Water Resources Research*, 62(9), e2025WR042866 ([`10.1029/2025WR042866`](https://doi.org/10.1029/2025WR042866)) and its Zenodo reproducibility archive ([`10.5281/zenodo.21776012`](https://doi.org/10.5281/zenodo.21776012)), and is synced automatically from the public [SnowIn InSAR SWE Literature Zotero Group](https://www.zotero.org/groups/6801133/snowin_insar_swe_literature).
 
@@ -38,6 +38,8 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Kaur, P., Webb, R., Tarricone, J., Rittger, K., McGrath, D., Gagliano, E., Palomaki, R., Bonnell, R., Forster, R., & Marshall, H.-P. (2026). Feasibility Mapping of L-Band InSAR for SWE Retrievals Across the Western United States. *Geophysical Research Letters*, *53*(10), e2025GL120162. [https://doi.org/10.1029/2025GL120162](https://doi.org/10.1029/2025GL120162)
 
+- Leroux, N. R., Vionnet, V., Bayer, C., Meloche, J., Dirkson, A., Lespinas, F., Buehner, M., Carrera, M., Montpetit, B., Bilodeau, B., Abrahamowicz, M., & Derksen, C. (2026). Assimilation of synthetic observations of radar backscatters at Ku-band improves SWE estimates. *The Cryosphere*, *20*(5), 2773–2792. [https://doi.org/10.5194/tc-20-2773-2026](https://doi.org/10.5194/tc-20-2773-2026)
+
 - Lu, C., Yu, H., & Yang, T. (2026). A Novel Three-Pass Phase Unwrapping Approach for Snow Depth Estimation. In *IGARSS 2026 - 2026 IEEE International Geoscience and Remote Sensing Symposium* (pp. 773–776). [https://doi.org/10.1109/IGARSS60577.2026.11731226](https://doi.org/10.1109/IGARSS60577.2026.11731226)
 
 - Margulis, S. A., Hildebrand, M., Xu, X., Girotto, M., Marshall, H.-P., Shah, R., Deeb, E., Yueh, S., Entekhabi, D., & Lundquist, J. (2026). Interferometric synthetic aperture radar (InSAR) phase data assimilation for Bayesian snow water equivalent estimation. *The Cryosphere*, *20*(12), 7315–7340. [https://doi.org/10.5194/tc-20-7315-2026](https://doi.org/10.5194/tc-20-7315-2026)
@@ -52,7 +54,7 @@ This list builds on the 95-study synthesis in **Tarricone et al. (2026)**, *Inte
 
 - Perret, P., Luzi, G., Espín-López, P., Lodigiani, M., Silvestri, L., Congiu, T., Troilo, F., Zucca, F., & Pasian, M. (2026). Direct Retrieval of Snow Water Equivalent (SWE) Using the Sentinel-1 Interferometric Phase Response of an Active Reflector. *The International Archives of the Photogrammetry, Remote Sensing and Spatial Information Sciences*, XLVIII-M-11-2026, 31–37. [https://doi.org/10.5194/isprs-archives-XLVIII-M-11-2026-31-2026](https://doi.org/10.5194/isprs-archives-XLVIII-M-11-2026-31-2026)
 
-- Rott, H., Nagler, T., Hetzenecker, M., Horn, R., Fischer, J., & Kubanek, J. (2026). Dual frequency airborne SAR experiment on snow water equivalent retrieval in Alpine terrain. *EGUsphere* [preprint]. [https://doi.org/10.5194/egusphere-2026-2104](https://doi.org/10.5194/egusphere-2026-2104)
+- Rott, H., Nagler, T., Hetzenecker, M., Horn, R., Fischer, J., & Kubanek, J. (2026). Dual frequency airborne SAR experiment on snow water equivalent retrieval in Alpine terrain. *The Cryosphere*, *20*(12), 7615–7638. [https://doi.org/10.5194/tc-20-7615-2026](https://doi.org/10.5194/tc-20-7615-2026)
 
 - Tarricone, J., Palomaki, R. T., Bonnell, R., Hoppinen, Z., Oveisgharan, S., Ruiz, J. J., Marshall, H.-P., Deeb, E. J., Vuyovich, C., Margulis, S. A., Yueh, S., Forster, R. R., Webb, R. W., McGrath, D., Lemmetyinen, J., Elder, K., Shah, R., & Xu, X. (2026). Interferometric Synthetic Aperture Radar (InSAR) for Monitoring Seasonal Snow. *Water Resources Research*, *62*(9), e2025WR042866. [https://doi.org/10.1029/2025WR042866](https://doi.org/10.1029/2025WR042866)
 
